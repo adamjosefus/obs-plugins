@@ -1,0 +1,5 @@
+[package]
+name = "fast-blur-plan"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true

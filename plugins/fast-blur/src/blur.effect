@@ -1,0 +1,144 @@
+// OBS translates this file to HLSL (Windows), GLSL or Metal (macOS).
+// SampleLevel is used on purpose: plain Sample is not allowed in HLSL loops.
+
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform float2 texel;  // sampling step, already scaled for the current pass
+uniform float4 kernel_params;
+uniform int pairs;
+
+sampler_state linear_clamp {
+	Filter   = Linear;
+	AddressU = Clamp;
+	AddressV = Clamp;
+};
+
+struct VertData {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+	VertData v_out;
+	v_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	v_out.uv = v_in.uv;
+	return v_out;
+}
+
+float4 PSCopy(VertData v_in) : TARGET
+{
+	return image.SampleLevel(linear_clamp, v_in.uv, 0.0);
+}
+
+float4 PSDown(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 sum = image.SampleLevel(linear_clamp, uv, 0.0) * 4.0;
+	sum += image.SampleLevel(linear_clamp, uv - texel, 0.0);
+	sum += image.SampleLevel(linear_clamp, uv + texel, 0.0);
+	sum += image.SampleLevel(linear_clamp, uv + float2(texel.x, -texel.y), 0.0);
+	sum += image.SampleLevel(linear_clamp, uv + float2(-texel.x, texel.y), 0.0);
+	return sum / 8.0;
+}
+
+float4 PSUp(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 inner = image.SampleLevel(linear_clamp, uv - texel, 0.0);
+	inner += image.SampleLevel(linear_clamp, uv + texel, 0.0);
+	inner += image.SampleLevel(linear_clamp, uv + float2(texel.x, -texel.y), 0.0);
+	inner += image.SampleLevel(linear_clamp, uv + float2(-texel.x, texel.y), 0.0);
+	float4 outer = image.SampleLevel(linear_clamp, uv + float2(texel.x * 2.0, 0.0), 0.0);
+	outer += image.SampleLevel(linear_clamp, uv - float2(texel.x * 2.0, 0.0), 0.0);
+	outer += image.SampleLevel(linear_clamp, uv + float2(0.0, texel.y * 2.0), 0.0);
+	outer += image.SampleLevel(linear_clamp, uv - float2(0.0, texel.y * 2.0), 0.0);
+	return (inner * 2.0 + outer) / 12.0;
+}
+
+// Weights follow from the previous ones by multiplication, no exp() per texel.
+float4 PSGaussian(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float4 sum = image.SampleLevel(linear_clamp, uv, 0.0);
+	float total = 1.0;
+	float weight = 1.0;
+	float ratio = kernel_params.x;
+	float position = 1.0;
+	for (int i = 0; i < pairs; i++) {
+		weight *= ratio;
+		ratio *= kernel_params.y;
+		float first = weight;
+		weight *= ratio;
+		ratio *= kernel_params.y;
+		float both = first + weight;
+		float2 offset = texel * (position + weight / max(both, 1e-20));
+		sum += (image.SampleLevel(linear_clamp, uv + offset, 0.0) +
+			image.SampleLevel(linear_clamp, uv - offset, 0.0)) * both;
+		total += both * 2.0;
+		position += 2.0;
+	}
+	return sum / total;
+}
+
+float4 PSBox(VertData v_in) : TARGET
+{
+	float2 uv = v_in.uv;
+	float2 edge = texel * kernel_params.x;
+	float4 sum = image.SampleLevel(linear_clamp, uv, 0.0);
+	sum += (image.SampleLevel(linear_clamp, uv + edge, 0.0) +
+		image.SampleLevel(linear_clamp, uv - edge, 0.0)) * kernel_params.y;
+	float position = 1.5;
+	for (int i = 0; i < pairs; i++) {
+		float2 offset = texel * position;
+		sum += (image.SampleLevel(linear_clamp, uv + offset, 0.0) +
+			image.SampleLevel(linear_clamp, uv - offset, 0.0)) * 2.0;
+		position += 2.0;
+	}
+	return sum * kernel_params.z;
+}
+
+technique Copy
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSCopy(v_in);
+	}
+}
+
+technique Down
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSDown(v_in);
+	}
+}
+
+technique Up
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSUp(v_in);
+	}
+}
+
+technique Gaussian
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSGaussian(v_in);
+	}
+}
+
+technique Box
+{
+	pass
+	{
+		vertex_shader = VSDefault(v_in);
+		pixel_shader  = PSBox(v_in);
+	}
+}

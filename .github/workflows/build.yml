@@ -1,0 +1,98 @@
+name: Build
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  OBS_VERSION: 33.0.3
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  linux:
+    name: Check and render test (Linux, OpenGL)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+      - run: cargo clippy --locked -- -D warnings
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends obs-studio libobs-dev libx11-dev libgl1-mesa-dri libegl1 xvfb
+      - run: cargo build --release --locked -p fast-blur -p render-test
+      - run: |
+          module=$(find /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libobs-opengl.so*' | sort | head -1)
+          xvfb-run -a target/release/render-test target/release/libfast_blur.so "$module"
+
+  windows:
+    name: Windows
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: rustup update stable --no-self-update && rustup default stable
+        shell: bash
+      - name: Build
+        shell: bash
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked -p fast-blur -p render-test
+          bun scripts/package.ts windows fast-blur target/release/fast_blur.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fast-blur-windows
+          path: dist/windows
+      - name: Render test in real OBS (Direct3D 11)
+        shell: bash
+        run: |
+          gh release download "$OBS_VERSION" -R obsproject/obs-studio -p '*Windows-x64.zip' -O obs.zip
+          7z x -y -oobs obs.zip > /dev/null
+          cp target/release/render-test.exe obs/bin/64bit/
+          plugin=$(cygpath -m "$PWD/dist/windows/fast-blur/bin/64bit/fast-blur.dll")
+          cd obs/bin/64bit && ./render-test.exe "$plugin" libobs-d3d11
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: Build
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.0"
+        run: |
+          cargo build --release --locked -p fast-blur --target aarch64-apple-darwin --target x86_64-apple-darwin
+          bun scripts/package.ts macos fast-blur target/{aarch64,x86_64}-apple-darwin/release/libfast_blur.dylib
+          tar -C dist/macos -czf dist/fast-blur-macos.tar.gz fast-blur.plugin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fast-blur-macos
+          path: dist/fast-blur-macos.tar.gz
+      - name: Render test in real OBS (OpenGL and Metal)
+        run: |
+          gh release download "$OBS_VERSION" -R obsproject/obs-studio -p '*macOS-Apple.dmg' -O obs.dmg
+          hdiutil attach -quiet -nobrowse -mountpoint /tmp/obs obs.dmg
+          cp -R /tmp/obs/OBS.app /tmp/OBS.app
+          export OBS_FRAMEWORKS=/tmp/OBS.app/Contents/Frameworks
+          cargo build --release --locked -p render-test
+          ls "$OBS_FRAMEWORKS" | grep -i libobs
+          plugin="$PWD/dist/macos/fast-blur.plugin/Contents/MacOS/fast-blur"
+          status=0
+          for api in opengl metal; do
+            echo "== $api"
+            target/release/render-test "$plugin" "$OBS_FRAMEWORKS/libobs-$api.dylib" || status=1
+          done
+          exit $status
