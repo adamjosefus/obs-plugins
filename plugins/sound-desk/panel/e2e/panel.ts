@@ -50,8 +50,13 @@ try {
   await page.locator(".switch", { hasText: "Vypnuto" }).waitFor();
 
   await page.getByRole("button", { name: "Kompresor" }).click();
+  await page.locator(".comp").waitFor();
+  // Demo settings: threshold -26 dB, ratio 4, makeup 6 dB. The graph is 60 dB high.
+  const graph = await page.locator(".graph").boundingBox();
+  assert.ok(graph);
   await drag(1, 0, -40);
-  assert.equal((await values())[1], "2,7 : 1");
+  const rise = 26 / 4 + (40 * 60) / graph.height;
+  assert.equal((await values())[1], `${(26 / rise).toFixed(1).replace(".", ",")} : 1`);
 
   await page.locator("select").selectOption("guest");
   await page.getByRole("button", { name: "Přidat kompresor" }).click();
