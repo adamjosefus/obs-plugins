@@ -58,6 +58,17 @@ try {
   const rise = 26 / 4 + (40 * 60) / graph.height;
   assert.equal((await values())[1], `${(26 / rise).toFixed(1).replace(".", ",")} : 1`);
 
+  // Arrow keys move sliders that snap to whole values too.
+  const threshold = page.locator(".slider input").first();
+  await threshold.press("ArrowRight");
+  assert.equal((await values())[0], "−25 dB");
+  // A change made elsewhere right after ours shows up in the end.
+  await page.waitForTimeout(200);
+  await page.evaluate(() =>
+    fetch("/set?source=mic&kind=comp&threshold=-50", { method: "POST", headers: { "X-Sound-Desk": "1" } }),
+  );
+  await page.locator(".slider output", { hasText: "−50 dB" }).waitFor({ timeout: 3000 });
+
   await page.locator("select").selectOption("guest");
   await page.getByRole("button", { name: "Přidat kompresor" }).click();
   await page.locator(".comp").waitFor();

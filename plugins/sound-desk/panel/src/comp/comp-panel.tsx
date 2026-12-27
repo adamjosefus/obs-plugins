@@ -2,7 +2,7 @@ import type { Changes, CompKey, CompMeters, CompParams } from "../desk/protocol.
 import type { Format } from "../ui/format.ts";
 import { path, useGraph } from "../ui/graph.ts";
 import { Handle } from "../ui/handle.tsx";
-import { clamp, roundTo } from "../ui/scale.ts";
+import { clamp } from "../ui/scale.ts";
 import { Slider } from "../ui/slider.tsx";
 import type { Text } from "../ui/text.ts";
 import { type CompValues, compress, ratioFor } from "./curve.ts";
@@ -61,7 +61,8 @@ export const CompPanel = ({ text, format, on, params, values, meters, onChange }
       text={shown}
       param={params[key]}
       value={values[key]}
-      onChange={(value) => onChange({ [key]: step ? roundTo(value, step) : value })}
+      step={step}
+      onChange={(value) => onChange({ [key]: value })}
     />
   );
   const milliseconds = (value: number) => `${format.number(value, value < 10 ? 1 : 0)} ms`;

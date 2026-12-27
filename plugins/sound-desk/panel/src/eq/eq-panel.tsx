@@ -93,7 +93,8 @@ export const EqPanel = ({ text, format, rate, on, params, values, spectrum, onCh
       text={shown}
       param={params[key]}
       value={values[key]}
-      onChange={(value) => onChange({ [key]: step ? roundTo(value, step) : value })}
+      step={step}
+      onChange={(value) => onChange({ [key]: value })}
     />
   );
 

@@ -77,6 +77,14 @@ export const useDesk = () => {
     [source, wanted],
   );
 
+  // The plugin reports changes only once. If one arrived while our own was still
+  // winning, nothing else would bring it to light.
+  useEffect(() => {
+    if (Object.keys(drafts.eq).length + Object.keys(drafts.comp).length === 0) return;
+    const timer = setTimeout(() => setDrafts((old) => fresh(old, Date.now())), SETTLE_MS);
+    return () => clearTimeout(timer);
+  }, [drafts]);
+
   const selectSource = (id: string) => {
     remember(id);
     setDrafts(NO_DRAFTS);
