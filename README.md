@@ -10,6 +10,8 @@ A video filter that blurs any source or scene on the GPU.
 | --- | --- |
 | Algorithm | Dual Kawase (fastest), Gaussian (smoothest), Box |
 | Radius | 0–300 px, same strength for every algorithm |
+| Direction | Both, horizontal, vertical |
+| Edges | Repeat edge pixels (solid border), or blur the edges so the background shows through |
 | Quality | Fast, Balanced, High (Gaussian and Box only) |
 
 ### Install
@@ -27,6 +29,9 @@ xattr -dr com.apple.quarantine fast-blur.plugin
 
 **Windows** (x64). Extract the `fast-blur` folder to `C:\ProgramData\obs-studio\plugins\`, so that you get
 `C:\ProgramData\obs-studio\plugins\fast-blur\bin\64bit\fast-blur.dll`.
+
+Blurred edges reach outside the source. Keep Fast Blur last in the filter list, and do not crop the
+source with Alt-drag, or the soft edge gets cut off. The filter window preview cuts it off too.
 
 In OBS: right-click a source → Filters → Effect Filters → **+** → Fast Blur.
 

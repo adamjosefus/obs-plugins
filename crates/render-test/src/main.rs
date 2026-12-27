@@ -48,6 +48,10 @@ unsafe extern "C" {
     fn obs_data_release(data: *mut obs_data_t);
     fn obs_data_set_int(data: *mut obs_data_t, name: *const c_char, value: c_longlong);
     fn obs_data_set_double(data: *mut obs_data_t, name: *const c_char, value: f64);
+    fn obs_scene_create_private(name: *const c_char) -> *mut c_void;
+    fn obs_scene_add(scene: *mut c_void, source: *mut obs_source_t) -> *mut c_void;
+    fn obs_scene_get_source(scene: *const c_void) -> *mut obs_source_t;
+    fn obs_sceneitem_set_pos(item: *mut c_void, position: *const vec2);
     fn obs_get_base_effect(effect: c_int) -> *mut gs_effect_t;
     fn gs_stagesurface_create(w: u32, h: u32, format: gs_color_format) -> *mut gs_stagesurf_t;
     fn gs_stage_texture(dst: *mut gs_stagesurf_t, src: *mut gs_texture_t);
@@ -76,8 +80,10 @@ unsafe extern "C" fn card_create(_: *mut obs_data_t, source: *mut obs_source_t) 
     source.cast()
 }
 unsafe extern "C" fn card_destroy(_: *mut c_void) {}
+/// Size the test source reports.
+static CARD: AtomicU32 = AtomicU32::new(SIZE);
 unsafe extern "C" fn card_size(_: *mut c_void) -> u32 {
-    SIZE
+    CARD.load(Ordering::Relaxed)
 }
 unsafe extern "C" fn card_render(_: *mut c_void, _: *mut gs_effect_t) {
     const OBS_EFFECT_SOLID: c_int = 3;
@@ -108,20 +114,33 @@ fn half_to_f32(h: u16) -> f32 {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Blur {
+    algorithm: i64,
+    quality: i64,
+    radius: f64,
+    direction: i64,
+    edges: i64,
+}
+
 struct Rig {
     source: *mut obs_source_t,
+    /// A scene with the source in the middle of the picture.
+    scene: *mut obs_source_t,
     filter: *mut obs_source_t,
     target: *mut gs_texrender_t,
     stage: *mut gs_stagesurf_t,
 }
 
 impl Rig {
-    unsafe fn render(&self, white: (u32, u32), algorithm: i64, quality: i64, radius: f64, linear: bool) -> Vec<[f32; 4]> {
+    unsafe fn render(&self, picture: *mut obs_source_t, white: (u32, u32), blur: Blur, linear: bool) -> Vec<[f32; 4]> {
         unsafe {
             let settings = obs_data_create();
-            obs_data_set_int(settings, c"algorithm".as_ptr(), algorithm);
-            obs_data_set_int(settings, c"quality".as_ptr(), quality);
-            obs_data_set_double(settings, c"radius".as_ptr(), radius);
+            obs_data_set_int(settings, c"algorithm".as_ptr(), blur.algorithm);
+            obs_data_set_int(settings, c"quality".as_ptr(), blur.quality);
+            obs_data_set_double(settings, c"radius".as_ptr(), blur.radius);
+            obs_data_set_int(settings, c"direction".as_ptr(), blur.direction);
+            obs_data_set_int(settings, c"edges".as_ptr(), blur.edges);
             obs_source_update(self.filter, settings);
             obs_data_release(settings);
             WHITE_W.store(white.0, Ordering::Relaxed);
@@ -137,7 +156,7 @@ impl Rig {
             let clear = vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
             gs_clear(GS_CLEAR_COLOR, &clear, 0.0, 0);
             gs_ortho(0.0, SIZE as f32, 0.0, SIZE as f32, -100.0, 100.0);
-            obs_source_video_render(self.source);
+            obs_source_video_render(picture);
             gs_texrender_end(self.target);
             gs_set_linear_srgb(previous);
 
@@ -234,13 +253,20 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
         check(!properties.is_null(), "properties");
         obs_properties_destroy(properties);
 
+        let scene = obs_scene_create_private(c"scene".as_ptr());
+        let item = obs_scene_add(scene, source);
+        check(!item.is_null(), "add to scene");
+        let quarter = SIZE as f32 / 4.0;
+        obs_sceneitem_set_pos(item, &vec2 { x: quarter, y: quarter });
+        let scene = obs_scene_get_source(scene);
+
         obs_enter_graphics();
         let target = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
         let stage = gs_stagesurface_create(SIZE, SIZE, GS_RGBA16F);
         obs_leave_graphics();
         // The first frames are slow while the driver compiles shaders.
         std::thread::sleep(std::time::Duration::from_secs(2));
-        Rig { source, filter, target, stage }
+        Rig { source, scene, filter, target, stage }
     };
 
     let half = SIZE / 2;
@@ -250,7 +276,7 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
         println!("{} {line}", if ok { "ok  " } else { "FAIL" });
     };
 
-    let sharp = unsafe { rig.render((half, SIZE), 0, 1, 0.0, true) };
+    let sharp = unsafe { rig.render(rig.source, (half, SIZE), Blur { algorithm: 0, quality: 1, radius: 0.0, direction: 0, edges: 0 }, true) };
     let edge = (sharp[N * 512 + 511][3], sharp[N * 512 + 512][3]);
     report(edge == (1.0, 0.0), format!("radius 0 leaves the picture alone: {edge:?}"));
 
@@ -263,16 +289,17 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
             }
             for radius in [3.0, 6.0, 10.0, 20.0, 35.0, 60.0, 100.0, 150.0] {
                 let label = format!("{name:8} {quality_name:8} radius {radius:5}");
+                let blur = Blur { algorithm, quality, radius, direction: 0, edges: 0 };
                 let linear = radius != 20.0; // cover both color paths
 
-                let flat = unsafe { rig.render((SIZE, SIZE), algorithm, quality, radius, linear) };
+                let flat = unsafe { rig.render(rig.source, (SIZE, SIZE), blur, linear) };
                 let error = flat.iter().flatten().map(|v| (v - 1.0).abs()).fold(0.0, f32::max);
                 report(error < 0.01, format!("{label} keeps brightness, max error {error:.4}"));
 
                 for (axis, edge) in [("x", half), ("y", half + 11)] {
                     // One edge on the grid of the downsampled textures, one off it.
                     let white = if axis == "x" { (edge, SIZE) } else { (SIZE, edge) };
-                    let picture = unsafe { rig.render(white, algorithm, quality, radius, linear) };
+                    let picture = unsafe { rig.render(rig.source, white, blur, linear) };
                     let at = |i: usize| picture[if axis == "x" { N * 512 + i } else { N * i + 512 }];
                     let profile: Vec<f32> = (0..N).map(|i| at(i)[3]).collect();
                     let (position, sigma) = measure_edge(&profile);
@@ -284,6 +311,39 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
                     report(
                         ok,
                         format!("{label} {axis}: strength x{ratio:.3}, edge at {position:.2}, alpha ok {premultiplied}"),
+                    );
+                }
+            }
+        }
+    }
+
+    // Edges and direction, measured on a source that sits inside a scene.
+    CARD.store(half, Ordering::Relaxed);
+    let (first, last) = (N / 4, N * 3 / 4);
+    for (algorithm, name) in algorithms {
+        for (direction, direction_name) in [(0, "both"), (1, "horizontal"), (2, "vertical")] {
+            for (edges, edges_name) in [(0, "repeat"), (1, "transparent")] {
+                let radius = 40.0;
+                let blur = Blur { algorithm, quality: 1, radius, direction, edges };
+                let picture = unsafe { rig.render(rig.scene, (half, half), blur, true) };
+                let row: Vec<f32> = (0..N).map(|x| picture[N * 512 + x][3]).collect();
+                let column: Vec<f32> = (0..N).map(|y| picture[N * y + 512][3]).collect();
+                for (axis, profile, blurred) in [("x", row, direction != 2), ("y", column, direction != 1)] {
+                    let soft = edges == 1 && blurred;
+                    let (right, right_sigma) = measure_edge(&profile[512..]);
+                    let left: Vec<f32> = profile[..512].iter().rev().copied().collect();
+                    let (left, left_sigma) = measure_edge(&left);
+                    let (left, right) = (512.0 - left, 512.0 + right);
+                    let placed = (left - first as f64).abs() < 0.6 && (right - last as f64).abs() < 0.6;
+                    let shape = [left_sigma, right_sigma].into_iter().all(|sigma| {
+                        if soft { (sigma / (radius / 2.0) - 1.0).abs() < 0.08 } else { sigma < 0.05 }
+                    });
+                    report(
+                        placed && shape,
+                        format!(
+                            "{name:8} {direction_name:10} {edges_name:11} {axis}: \
+                             edges at {left:.2} and {right:.2}, sigma {left_sigma:.2} and {right_sigma:.2}"
+                        ),
                     );
                 }
             }

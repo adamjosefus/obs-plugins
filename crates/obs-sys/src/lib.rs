@@ -218,5 +218,8 @@ unsafe extern "C" {
     pub fn gs_blend_function_separate(src_c: c_int, dst_c: c_int, src_a: c_int, dst_a: c_int);
     pub fn gs_clear(flags: u32, color: *const vec4, depth: f32, stencil: u8);
     pub fn gs_ortho(left: f32, right: f32, top: f32, bottom: f32, znear: f32, zfar: f32);
+    pub fn gs_matrix_push();
+    pub fn gs_matrix_pop();
+    pub fn gs_matrix_translate3f(x: f32, y: f32, z: f32);
     pub fn gs_draw_sprite(tex: *mut gs_texture_t, flip: u32, width: u32, height: u32);
 }

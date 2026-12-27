@@ -18,10 +18,39 @@ pub enum Quality {
     High,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Both,
+    Horizontal,
+    Vertical,
+}
+
+impl Direction {
+    /// 1 for a blurred axis, 0 for an untouched one.
+    pub const fn mask(self) -> (u32, u32) {
+        match self {
+            Direction::Both => (1, 1),
+            Direction::Horizontal => (1, 0),
+            Direction::Vertical => (0, 1),
+        }
+    }
+}
+
+/// What the blur sees beyond the edge of the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edges {
+    /// Edge pixels continue outwards: the picture stays solid up to its border.
+    Repeat,
+    /// Nothing: the border itself blurs and the background shows through.
+    Transparent,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub algorithm: Algorithm,
     pub quality: Quality,
+    pub direction: Direction,
+    pub edges: Edges,
     /// Blur radius in source pixels.
     pub radius: f32,
 }
@@ -38,8 +67,8 @@ pub enum Axis {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kernel {
     Copy,
-    Down { offset: f32 },
-    Up { offset: f32 },
+    Down { offset: f32, direction: Direction },
+    Up { offset: f32, direction: Direction },
     Gaussian { axis: Axis, sigma: f32 },
     Box { axis: Axis, radius: f32 },
 }
@@ -57,6 +86,17 @@ const MAX_LEVELS: u32 = 8;
 const MAX_KAWASE_OFFSET: f32 = 2.25;
 const MIN_KAWASE_OFFSET: f32 = 0.75;
 
+/// Transparent space to add on each side, so soft edges have room to fade out.
+pub fn padding(settings: Settings) -> (u32, u32) {
+    if settings.edges == Edges::Repeat || !settings.radius.is_finite() {
+        return (0, 0);
+    }
+    // Three standard deviations hold practically the whole blur.
+    let reach = (1.5 * settings.radius).ceil() as u32 + 1;
+    let (x, y) = settings.direction.mask();
+    (x * reach, y * reach)
+}
+
 /// Passes to run in order. The last one always writes at `size`.
 /// Empty means there is nothing to blur.
 pub fn plan(settings: Settings, size: Size) -> Vec<Pass> {
@@ -66,10 +106,10 @@ pub fn plan(settings: Settings, size: Size) -> Vec<Pass> {
     }
     match settings.algorithm {
         Algorithm::DualKawase => {
-            kawase(sigma, size).unwrap_or_else(|| separable(sigma, settings.quality, size, gaussian))
+            kawase(sigma, settings.direction, size).unwrap_or_else(|| separable(sigma, settings, size, gaussian))
         }
-        Algorithm::Gaussian => separable(sigma, settings.quality, size, gaussian),
-        Algorithm::Box => separable(sigma, settings.quality, size, box_blur),
+        Algorithm::Gaussian => separable(sigma, settings, size, gaussian),
+        Algorithm::Box => separable(sigma, settings, size, box_blur),
     }
 }
 
@@ -82,14 +122,17 @@ fn box_blur(axis: Axis, sigma: f32) -> Kernel {
     Kernel::Box { axis, radius: ((12.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0 }
 }
 
-fn level_size(size: Size, level: u32) -> Size {
-    let shrink = |v: u32| v.div_ceil(1 << level).max(1);
-    (shrink(size.0), shrink(size.1))
+/// Only blurred axes shrink; the other one must stay pixel-exact.
+fn level_size(size: Size, direction: Direction, level: u32) -> Size {
+    let shrink = |v: u32, mask: u32| v.div_ceil(1 << (level * mask)).max(1);
+    let (x, y) = direction.mask();
+    (shrink(size.0, x), shrink(size.1, y))
 }
 
 /// Blur at reduced resolution, so the cost stays flat as the radius grows.
-fn separable(sigma: f32, quality: Quality, size: Size, kernel: fn(Axis, f32) -> Kernel) -> Vec<Pass> {
-    let max_sigma = match quality {
+fn separable(sigma: f32, settings: Settings, size: Size, kernel: fn(Axis, f32) -> Kernel) -> Vec<Pass> {
+    let direction = settings.direction;
+    let max_sigma = match settings.quality {
         Quality::Fast => 4.0,
         Quality::Balanced => 8.0,
         Quality::High => 16.0,
@@ -99,16 +142,22 @@ fn separable(sigma: f32, quality: Quality, size: Size, kernel: fn(Axis, f32) -> 
     // Resampling already blurs a little: take it off the kernel.
     let resampling = if level == 0 { 0.0 } else { 0.25 * (scale2 - 1.0) + scale2 / 6.0 };
     let level_sigma = ((sigma * sigma - resampling) / scale2).sqrt();
-    let small = level_size(size, level);
+    let small = level_size(size, direction, level);
+    let axes: &[Axis] = match direction {
+        Direction::Both => &[Axis::X, Axis::Y],
+        Direction::Horizontal => &[Axis::X],
+        Direction::Vertical => &[Axis::Y],
+    };
 
-    let down = (1..=level).map(|l| Pass { kernel: Kernel::Down { offset: 1.0 }, size: level_size(size, l) });
-    let blur = [Axis::X, Axis::Y].map(|axis| Pass { kernel: kernel(axis, level_sigma), size: small });
+    let down =
+        (1..=level).map(|l| Pass { kernel: Kernel::Down { offset: 1.0, direction }, size: level_size(size, direction, l) });
+    let blur = axes.iter().map(|&axis| Pass { kernel: kernel(axis, level_sigma), size: small });
     let restore = (level > 0).then_some(Pass { kernel: Kernel::Copy, size });
     down.chain(blur).chain(restore).collect()
 }
 
 /// `None` when the blur is too weak for Dual Kawase to stay steady.
-fn kawase(sigma: f32, size: Size) -> Option<Vec<Pass>> {
+fn kawase(sigma: f32, direction: Direction, size: Size) -> Option<Vec<Pass>> {
     let variance = sigma * sigma;
     if variance < kawase_variance(1, MIN_KAWASE_OFFSET) {
         return None;
@@ -123,8 +172,9 @@ fn kawase(sigma: f32, size: Size) -> Option<Vec<Pass>> {
     });
     let offset = (low + high) / 2.0;
 
-    let down = (1..=levels).map(|l| Pass { kernel: Kernel::Down { offset }, size: level_size(size, l) });
-    let up = (0..levels).rev().map(|l| Pass { kernel: Kernel::Up { offset }, size: level_size(size, l) });
+    let at = |level| level_size(size, direction, level);
+    let down = (1..=levels).map(|l| Pass { kernel: Kernel::Down { offset, direction }, size: at(l) });
+    let up = (0..levels).rev().map(|l| Pass { kernel: Kernel::Up { offset, direction }, size: at(l) });
     Some(down.chain(up).collect())
 }
 
@@ -179,7 +229,7 @@ mod tests {
     const QUALITIES: [Quality; 3] = [Quality::Fast, Quality::Balanced, Quality::High];
 
     fn settings(algorithm: Algorithm, quality: Quality, radius: f32) -> Settings {
-        Settings { algorithm, quality, radius }
+        Settings { algorithm, quality, direction: Direction::Both, edges: Edges::Repeat, radius }
     }
 
     #[test]
@@ -203,7 +253,7 @@ mod tests {
                         for p in passes {
                             let value = match p.kernel {
                                 Kernel::Copy => 1.0,
-                                Kernel::Down { offset } | Kernel::Up { offset } => offset,
+                                Kernel::Down { offset, .. } | Kernel::Up { offset, .. } => offset,
                                 Kernel::Gaussian { sigma, .. } => sigma,
                                 Kernel::Box { radius, .. } => radius,
                             };
@@ -230,11 +280,33 @@ mod tests {
     fn kawase_offsets_stay_in_the_stable_range() {
         for tenth in 1..=3000 {
             for p in plan(settings(Algorithm::DualKawase, Quality::Fast, tenth as f32 / 10.0), HD) {
-                if let Kernel::Down { offset } = p.kernel {
+                if let Kernel::Down { offset, .. } = p.kernel {
                     assert!((0.74..=2.26).contains(&offset), "radius {tenth}/10: offset {offset}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn one_direction_never_resizes_the_other_axis() {
+        for a in ALGORITHMS {
+            for tenth in 1..=3000 {
+                let base = settings(a, Quality::Fast, tenth as f32 / 10.0);
+                let horizontal = plan(Settings { direction: Direction::Horizontal, ..base }, HD);
+                let vertical = plan(Settings { direction: Direction::Vertical, ..base }, HD);
+                assert!(horizontal.iter().all(|p| p.size.1 == HD.1));
+                assert!(vertical.iter().all(|p| p.size.0 == HD.0));
+            }
+        }
+    }
+
+    #[test]
+    fn only_transparent_edges_need_padding() {
+        let base = settings(Algorithm::Gaussian, Quality::Fast, 20.0);
+        let soft = Settings { edges: Edges::Transparent, ..base };
+        assert_eq!(padding(base), (0, 0));
+        assert_eq!(padding(soft), (31, 31));
+        assert_eq!(padding(Settings { direction: Direction::Horizontal, ..soft }), (31, 0));
     }
 
     #[test]

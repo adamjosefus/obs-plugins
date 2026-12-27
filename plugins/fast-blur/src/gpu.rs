@@ -1,6 +1,6 @@
 //! Runs a blur plan on the GPU. Everything here needs the OBS graphics context.
 
-use fast_blur_plan::{Axis, Kernel, Pass, Settings, Size, Taps, box_taps, gaussian_taps, plan};
+use fast_blur_plan::{Axis, Direction, Kernel, Pass, Settings, Size, Taps, box_taps, gaussian_taps, padding, plan};
 use obs_sys::*;
 use std::ffi::{CStr, c_char};
 use std::ptr;
@@ -11,6 +11,7 @@ const EFFECT: &CStr = match CStr::from_bytes_with_nul(concat!(include_str!("blur
 };
 
 /// Everything the blurred textures depend on, except the source picture.
+/// `size` includes the padding.
 #[derive(Clone, Copy, PartialEq)]
 struct Key {
     settings: Settings,
@@ -52,9 +53,11 @@ impl Gpu {
         &mut self,
         filter: *mut obs_source_t,
         settings: Settings,
-        size: Size,
+        source_size: Size,
         space: gs_color_space,
     ) -> bool {
+        let pad = padding(settings);
+        let size = (source_size.0 + 2 * pad.0, source_size.1 + 2 * pad.1);
         if self.planned_for != Some((settings, size)) {
             self.passes = plan(settings, size);
             self.targets.truncate(self.passes.len().saturating_sub(1));
@@ -70,7 +73,7 @@ impl Gpu {
 
             if self.fresh != Some(key) {
                 self.fresh = None;
-                if !self.capture.draw(gs_get_format_from_space(space), size, space, || capture(filter, size)) {
+                if !self.capture.draw(gs_get_format_from_space(space), size, space, || capture(filter, size, pad)) {
                     return false;
                 }
                 self.targets.resize_with(offscreen.len(), || Target(ptr::null_mut()));
@@ -95,7 +98,11 @@ impl Gpu {
             gs_blend_state_push();
             // The blurred picture has premultiplied alpha.
             gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+            // Soft edges reach outside the source, so the picture itself stays put.
+            gs_matrix_push();
+            gs_matrix_translate3f(-(pad.0 as f32), -(pad.1 as f32), 0.0);
             self.effect.draw(last, input, input_size, linear);
+            gs_matrix_pop();
             gs_blend_state_pop();
             gs_enable_framebuffer_srgb(previous);
         }
@@ -111,12 +118,14 @@ impl Gpu {
     }
 }
 
-unsafe fn capture(filter: *mut obs_source_t, size: Size) {
+/// Draws the source into the middle of a transparent, padded canvas.
+unsafe fn capture(filter: *mut obs_source_t, size: Size, pad: (u32, u32)) {
+    let (left, top) = (-(pad.0 as f32), -(pad.1 as f32));
     let transparent = vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
     unsafe {
         gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
         gs_clear(GS_CLEAR_COLOR, &transparent, 0.0, 0);
-        gs_ortho(0.0, size.0 as f32, 0.0, size.1 as f32, -100.0, 100.0);
+        gs_ortho(left, left + size.0 as f32, top, top + size.1 as f32, -100.0, 100.0);
         // Draws whatever is below this filter, for every kind of source.
         obs_source_skip_video_filter(filter);
     }
@@ -200,11 +209,15 @@ impl Effect {
             Axis::X => (px, 0.0),
             Axis::Y => (0.0, py),
         };
+        let masked = |direction: Direction, step: f32| {
+            let (x, y) = direction.mask();
+            (px * step * x as f32, py * step * y as f32)
+        };
         let none = Taps { pairs: 0, params: [0.0; 4] };
         let (technique, (x, y), taps) = match pass.kernel {
             Kernel::Copy => (c"Copy", (0.0, 0.0), none),
-            Kernel::Down { offset } => (c"Down", (px * offset, py * offset), none),
-            Kernel::Up { offset } => (c"Up", (px * offset * 0.5, py * offset * 0.5), none),
+            Kernel::Down { offset, direction } => (c"Down", masked(direction, offset), none),
+            Kernel::Up { offset, direction } => (c"Up", masked(direction, offset * 0.5), none),
             Kernel::Gaussian { axis, sigma } => (c"Gaussian", along(axis), gaussian_taps(sigma)),
             Kernel::Box { axis, radius } => (c"Box", along(axis), box_taps(radius)),
         };
