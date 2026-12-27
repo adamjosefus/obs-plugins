@@ -84,6 +84,9 @@ impl Compressor {
         if !(self.released.is_finite() && self.reduction.is_finite()) {
             (self.released, self.reduction) = (0.0, 0.0);
         }
+        // Endless tiny tails slow CPUs down.
+        let keep = |v: f32| if v > 1e-6 { v } else { 0.0 };
+        (self.released, self.reduction) = (keep(self.released), keep(self.reduction));
         CompMeters { input: to_db(loudest_in).min(LOUDEST), output: to_db(loudest_out).min(LOUDEST), reduction: most }
     }
 }
@@ -135,6 +138,17 @@ mod tests {
         comp.process(&mut [&mut vec![1.0; 48_000]], values);
         comp.process(&mut [&mut [0.0; 9_600]], values);
         assert!((0.33..0.45).contains(&(comp.reduction / full)), "release {}", comp.reduction / full);
+    }
+
+    #[test]
+    fn comes_to_rest_in_silence() {
+        let values = defaults(&COMP);
+        let mut comp = Compressor::new(48_000.0, values);
+        comp.process(&mut [&mut [1.0; 4_800]], values);
+        for _ in 0..500 {
+            comp.process(&mut [&mut [0.0; 1_024]], values);
+        }
+        assert_eq!((comp.released, comp.reduction), (0.0, 0.0));
     }
 
     #[test]

@@ -9,6 +9,7 @@ pub const BANDS: usize = 96;
 const SIZE: usize = 4096;
 const RING: usize = SIZE * 2;
 const FLOOR: f32 = -120.0;
+const LOUDEST: f32 = 24.0;
 
 pub struct Tap {
     samples: Box<[AtomicU32]>,
@@ -67,7 +68,7 @@ impl Tap {
                 (from.ceil() as usize..=to as usize).map(power).fold(0.0, f32::max)
             };
             // A Hann window passes half of the amplitude.
-            (10.0 * level.max(1e-20).log10() - 20.0 * (SIZE as f32 / 4.0).log10()).max(FLOOR)
+            (10.0 * level.max(1e-20).log10() - 20.0 * (SIZE as f32 / 4.0).log10()).clamp(FLOOR, LOUDEST)
         })
     }
 }
@@ -123,6 +124,13 @@ mod tests {
             assert!(loudest.abs_diff(band_of(frequency)) <= 1, "{frequency} Hz in band {loudest}");
             assert!((bands[loudest] + 6.0).abs() < 2.0, "{frequency} Hz at {} dB", bands[loudest]);
         }
+    }
+
+    #[test]
+    fn stays_finite_for_broken_input() {
+        let tap = Tap::default();
+        tap.write(&[&mut [f32::MAX, f32::MIN, f32::INFINITY, f32::NAN].repeat(2_048)]);
+        assert!(tap.analyze(48_000.0).iter().all(|level| level.is_finite()));
     }
 
     #[test]
