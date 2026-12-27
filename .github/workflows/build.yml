@@ -31,9 +31,7 @@ jobs:
       - name: Build the Sound Desk panel
         shell: bash
         working-directory: plugins/sound-desk/panel
-        run: bun install && bun run build
-      - run: gzip -9c bun.lock | base64 -w 120 | sed 's/^/LOCK:/'
-        working-directory: plugins/sound-desk/panel
+        run: bun install --frozen-lockfile && bun run build
       - run: bun run check && bun run test
         working-directory: plugins/sound-desk/panel
       - run: cargo test --locked
@@ -61,7 +59,7 @@ jobs:
       - name: Build the Sound Desk panel
         shell: bash
         working-directory: plugins/sound-desk/panel
-        run: bun install && bun run build
+        run: bun install --frozen-lockfile && bun run build
       - name: Build
         shell: bash
         env:
@@ -97,7 +95,7 @@ jobs:
       - name: Build the Sound Desk panel
         shell: bash
         working-directory: plugins/sound-desk/panel
-        run: bun install && bun run build
+        run: bun install --frozen-lockfile && bun run build
       - name: Build
         env:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
