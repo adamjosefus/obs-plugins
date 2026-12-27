@@ -391,10 +391,13 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
             let profile: Vec<f32> = (450..N).map(|x| picture[N * 300 + x][3]).collect();
             let (position, sigma) = measure_edge(&profile);
             let position = position + 450.0;
-            let shape = if edges == 1 { (sigma / (radius / 2.0) - 1.0).abs() < 0.08 } else { sigma < 0.05 };
+            // Rounding far from the edge spoils sigma, so compare a sharp edge pixel by pixel.
+            let sharp = |(i, v): (usize, &f32)| (v - if i + 450 < canvas { 1.0 } else { 0.0 }).abs();
+            let error = profile.iter().enumerate().map(sharp).fold(0.0, f32::max);
+            let shape = if edges == 1 { (sigma / (radius / 2.0) - 1.0).abs() < 0.08 } else { error < 0.01 };
             report(
                 shape && (position - canvas as f64).abs() < 0.6,
-                format!("{name:8} {edges_name:11} hides what is outside the scene: edge at {position:.2}, sigma {sigma:.2}"),
+                format!("{name:8} {edges_name:11} hides what is outside the scene: edge at {position:.2}, sigma {sigma:.2}, off a sharp edge by {error:.4}"),
             );
         }
     }
