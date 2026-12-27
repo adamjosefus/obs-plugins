@@ -7,14 +7,17 @@ OBS Studio plugins written in Rust, for macOS and Windows.
 
 ## Install
 
-Download the build from the latest run in [Actions](../../actions), then restart OBS. OBS 30 or newer.
+Download the build from the latest run in [Actions](../../actions), then restart OBS. GitHub asks you to
+sign in for that and keeps builds for 90 days. OBS 30 or newer.
 
 **macOS** (12+, Apple Silicon and Intel). The build is not notarized, so clear the quarantine flag:
 
 ```sh
 mkdir -p ~/Library/Application\ Support/obs-studio/plugins
 cd ~/Library/Application\ Support/obs-studio/plugins
-unzip -o ~/Downloads/obs-plugins-macos.zip && tar -xzf obs-plugins-macos.tar.gz && rm obs-plugins-macos.tar.gz
+# Safari may have unzipped the download already
+[ -f ~/Downloads/obs-plugins-macos.zip ] && unzip -o ~/Downloads/obs-plugins-macos.zip -d ~/Downloads
+tar -xzf ~/Downloads/obs-plugins-macos.tar.gz
 xattr -dr com.apple.quarantine fast-blur.plugin sound-desk.plugin
 ```
 
@@ -33,8 +36,14 @@ A video filter that blurs any source or scene on the GPU.
 | Edges | Repeat edge pixels (solid border), or blur the edges so the background shows through |
 | Quality | Fast, Balanced, High (Gaussian and Box only) |
 
-Blurred edges reach outside the source. Keep Fast Blur last in the filter list, and do not crop the
-source with Alt-drag, or the soft edge gets cut off. The filter window preview cuts it off too.
+Blurred edges reach outside the source, and OBS cuts them off when it draws the source through a picture
+of its exact size. So keep Fast Blur last in the filter list, and for that source in the scene:
+
+- do not crop it with Alt-drag,
+- leave Scale Filtering on Disable and Blending Mode on Normal,
+- do not mix SDR sources with an HDR canvas or the other way round.
+
+A scene nested in another scene and the preview in the filter window always cut them off.
 
 In OBS: right-click a source → Filters → Effect Filters → **+** → Fast Blur.
 
