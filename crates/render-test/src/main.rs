@@ -48,6 +48,7 @@ unsafe extern "C" {
     fn obs_data_release(data: *mut obs_data_t);
     fn obs_data_set_int(data: *mut obs_data_t, name: *const c_char, value: c_longlong);
     fn obs_data_set_double(data: *mut obs_data_t, name: *const c_char, value: f64);
+    fn obs_get_total_frames() -> u32;
     fn obs_scene_create_private(name: *const c_char) -> *mut c_void;
     fn obs_scene_add(scene: *mut c_void, source: *mut obs_source_t) -> *mut c_void;
     fn obs_scene_get_source(scene: *const c_void) -> *mut obs_source_t;
@@ -145,9 +146,12 @@ impl Rig {
             obs_data_release(settings);
             WHITE_W.store(white.0, Ordering::Relaxed);
             WHITE_H.store(white.1, Ordering::Relaxed);
-            // The filter reuses its result within a frame, so let a few pass.
-            // Video filters are updated on the next tick, too.
-            std::thread::sleep(std::time::Duration::from_millis(120));
+            // OBS hands new settings to the filter at the start of a frame.
+            // Count real frames: software rendering on CI can be slow.
+            let start = obs_get_total_frames();
+            while obs_get_total_frames().wrapping_sub(start) < 4 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
 
             obs_enter_graphics();
             let previous = gs_set_linear_srgb(linear);
