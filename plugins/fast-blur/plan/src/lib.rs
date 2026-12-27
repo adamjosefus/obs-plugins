@@ -52,8 +52,9 @@ pub struct Pass {
 }
 
 const MAX_LEVELS: u32 = 8;
-/// Dual Kawase shows its sampling grid above this offset.
-const MAX_KAWASE_OFFSET: f32 = 1.5;
+/// Add a Dual Kawase level only above this offset. With a lower limit, offsets
+/// drop well below 1 after each new level and the blur pulses as the picture moves.
+const MAX_KAWASE_OFFSET: f32 = 2.25;
 
 /// Passes to run in order. The last one always writes at `size`.
 /// Empty means there is nothing to blur.
@@ -219,6 +220,17 @@ mod tests {
             for p in plan(settings(Algorithm::Gaussian, Quality::High, tenth as f32 / 10.0), HD) {
                 if let Kernel::Gaussian { sigma, .. } = p.kernel {
                     assert!(gaussian_taps(sigma).pairs <= 24);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn kawase_offsets_stay_in_the_stable_range() {
+        for tenth in 40..=3000 {
+            for p in plan(settings(Algorithm::DualKawase, Quality::Fast, tenth as f32 / 10.0), HD) {
+                if let Kernel::Down { offset } = p.kernel {
+                    assert!((0.85..=2.26).contains(&offset), "radius {tenth}/10: offset {offset}");
                 }
             }
         }

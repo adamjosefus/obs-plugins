@@ -269,7 +269,9 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
                 let error = flat.iter().flatten().map(|v| (v - 1.0).abs()).fold(0.0, f32::max);
                 report(error < 0.01, format!("{label} keeps brightness, max error {error:.4}"));
 
-                for (axis, white) in [("x", (half, SIZE)), ("y", (SIZE, half))] {
+                for (axis, edge) in [("x", half), ("y", half + 11)] {
+                    // One edge on the grid of the downsampled textures, one off it.
+                    let white = if axis == "x" { (edge, SIZE) } else { (SIZE, edge) };
                     let picture = unsafe { rig.render(white, algorithm, quality, radius, linear) };
                     let at = |i: usize| picture[if axis == "x" { N * 512 + i } else { N * i + 512 }];
                     let profile: Vec<f32> = (0..N).map(|i| at(i)[3]).collect();
@@ -277,7 +279,7 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
                     let ratio = sigma / (radius / 2.0);
                     let premultiplied = picture.iter().all(|p| (p[0] - p[3]).abs() < 0.01);
                     let ok = (ratio - 1.0).abs() < 0.08
-                        && (position - f64::from(half)).abs() < 0.6
+                        && (position - f64::from(edge)).abs() < 0.6
                         && premultiplied;
                     report(
                         ok,
