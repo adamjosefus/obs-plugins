@@ -3,6 +3,7 @@ name = "render-test"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+default-run = "render-test"
 
 [dependencies]
 obs-sys = { path = "../obs-sys" }

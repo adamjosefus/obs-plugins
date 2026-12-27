@@ -2,6 +2,28 @@
 
 OBS Studio plugins written in Rust, for macOS and Windows.
 
+- **Fast Blur**: GPU blur for any source or scene.
+- **Sound Desk**: equalizer and compressor with a graphical panel, like on a digital mixing desk.
+
+## Install
+
+Download the build from the latest run in [Actions](../../actions), then restart OBS. GitHub asks you to
+sign in for that and keeps builds for 90 days. OBS 30 or newer.
+
+**macOS** (12+, Apple Silicon and Intel). The build is not notarized, so clear the quarantine flag:
+
+```sh
+mkdir -p ~/Library/Application\ Support/obs-studio/plugins
+cd ~/Library/Application\ Support/obs-studio/plugins
+# Safari may have unzipped the download already
+[ -f ~/Downloads/obs-plugins-macos.zip ] && unzip -o ~/Downloads/obs-plugins-macos.zip -d ~/Downloads
+tar -xzf ~/Downloads/obs-plugins-macos.tar.gz
+xattr -dr com.apple.quarantine fast-blur.plugin sound-desk.plugin
+```
+
+**Windows** (x64). Extract the folders `fast-blur` and `sound-desk` to `C:\ProgramData\obs-studio\plugins\`, so that you get
+for example `C:\ProgramData\obs-studio\plugins\sound-desk\bin\64bit\sound-desk.dll`.
+
 ## Fast Blur
 
 A video filter that blurs any source or scene on the GPU.
@@ -14,25 +36,6 @@ A video filter that blurs any source or scene on the GPU.
 | Edges | Repeat edge pixels (solid border), or blur the edges so the background shows through |
 | Quality | Fast, Balanced, High (Gaussian and Box only) |
 
-### Install
-
-Download the build from the latest run in [Actions](../../actions), then restart OBS. GitHub asks you to
-sign in for that and keeps builds for 90 days.
-
-**macOS** (12+, Apple Silicon and Intel). The build is not notarized, so clear the quarantine flag:
-
-```sh
-mkdir -p ~/Library/Application\ Support/obs-studio/plugins
-cd ~/Library/Application\ Support/obs-studio/plugins
-# Safari may have unzipped the download already
-[ -f ~/Downloads/fast-blur-macos.zip ] && unzip -o ~/Downloads/fast-blur-macos.zip -d ~/Downloads
-tar -xzf ~/Downloads/fast-blur-macos.tar.gz
-xattr -dr com.apple.quarantine fast-blur.plugin
-```
-
-**Windows** (x64). Extract the `fast-blur` folder to `C:\ProgramData\obs-studio\plugins\`, so that you get
-`C:\ProgramData\obs-studio\plugins\fast-blur\bin\64bit\fast-blur.dll`.
-
 Blurred edges reach outside the source, and OBS cuts them off when it draws the source through a picture
 of its exact size. So keep Fast Blur last in the filter list, and for that source in the scene:
 
@@ -44,11 +47,27 @@ A scene nested in another scene and the preview in the filter window always cut 
 
 In OBS: right-click a source → Filters → Effect Filters → **+** → Fast Blur.
 
+## Sound Desk
+
+Put the panel into OBS once: **Docks → Custom Browser Docks**, name `Sound Desk`, URL `http://127.0.0.1:47830`.
+Then pick a sound source in the panel and add an equalizer or a compressor to it.
+
+- **Equalizer**: drag the points. L and H cut lows and highs, 1 to 3 are bands. Double-click a band to reset
+  its gain.
+- **Compressor**: drag T (threshold), R (ratio) and K (knee).
+
+In Czech the points are H, V and P, S, H.
+
+Both are ordinary OBS filters: they are saved with the scene collection and also have plain sliders in the
+Filters window. The panel reacts only to this computer. A second copy of OBS uses the next port, 47831.
+
 ## Development
 
 ```sh
-cargo test                       # pass planning, no OBS needed
-cargo build --release -p fast-blur
+(cd plugins/sound-desk/panel && bun install && bun run build)
+cargo test                       # no OBS needed
+cargo run -p sound-desk-server --example demo -- plugins/sound-desk/panel/dist/index.html
+cargo build --release
 ```
 
 | Path | What |
@@ -56,7 +75,11 @@ cargo build --release -p fast-blur
 | `crates/obs-sys` | Bindings to `libobs`, no SDK needed |
 | `plugins/fast-blur/plan` | Settings → list of GPU passes, pure functions |
 | `plugins/fast-blur/src` | The OBS filter and its shader |
-| `crates/render-test` | Renders through a real OBS and measures the blur |
+| `plugins/sound-desk/dsp` | Equalizer, compressor and spectrum, pure math |
+| `plugins/sound-desk/server` | Local web server for the panel, knows nothing about OBS |
+| `plugins/sound-desk/panel` | The panel: React, Effect, Bun |
+| `plugins/sound-desk/src` | The OBS filters |
+| `crates/render-test` | Runs both plugins in a real OBS and measures the result |
 | `scripts/package.ts` | Packs the binary for macOS or Windows |
 
-CI runs the render test on OpenGL, Direct3D 11 and Metal.
+CI runs the blur test on OpenGL, Direct3D 11 and Metal.

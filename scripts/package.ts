@@ -43,7 +43,7 @@ if (!name || binaries.length === 0 || (platform !== "macos" && platform !== "win
 const cargo = await Bun.file(`${import.meta.dir}/../Cargo.toml`).text();
 const version = cargo.match(/^version = "(.+)"$/m)?.[1] ?? "0.0.0";
 const out = `${import.meta.dir}/../dist/${platform satisfies Platform}`;
-await rm(out, { recursive: true, force: true });
+await rm(`${out}/${name}${platform === "macos" ? ".plugin" : ""}`, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 await (platform === "macos" ? packMac : packWindows)(out, { name, version }, binaries);
 console.log(`Packed ${name} ${version} into dist/${platform}`);

@@ -16,7 +16,7 @@ macro_rules! opaque {
 
 opaque!(
     obs_module_t, obs_source_t, obs_data_t, obs_properties_t, obs_property_t, gs_effect_t,
-    gs_eparam_t, gs_texrender_t, gs_texture_t,
+    gs_eparam_t, gs_texrender_t, gs_texture_t, audio_t,
 );
 
 /// Oldest libobs we support. OBS refuses modules built for a newer API than its own.
@@ -28,11 +28,13 @@ pub const LOG_INFO: c_int = 300;
 pub const OBS_SOURCE_TYPE_INPUT: c_int = 0;
 pub const OBS_SOURCE_TYPE_FILTER: c_int = 1;
 pub const OBS_SOURCE_VIDEO: u32 = 1 << 0;
+pub const OBS_SOURCE_AUDIO: u32 = 1 << 1;
 pub const OBS_SOURCE_CUSTOM_DRAW: u32 = 1 << 3;
 pub const OBS_SOURCE_SRGB: u32 = 1 << 15;
 
 pub const OBS_COMBO_TYPE_LIST: c_int = 2;
 pub const OBS_COMBO_FORMAT_INT: c_int = 1;
+pub const OBS_BUTTON_URL: c_int = 1;
 
 pub type gs_color_format = c_int;
 pub const GS_RGBA: gs_color_format = 3;
@@ -70,6 +72,15 @@ pub struct vec4 {
     pub w: f32,
 }
 
+pub const MAX_AV_PLANES: usize = 8;
+
+#[repr(C)]
+pub struct obs_audio_data {
+    pub data: [*mut u8; MAX_AV_PLANES],
+    pub frames: u32,
+    pub timestamp: u64,
+}
+
 /// A callback we never set.
 pub type unused = *const c_void;
 
@@ -95,7 +106,7 @@ pub struct obs_source_info {
     pub video_tick: Option<unsafe extern "C" fn(*mut c_void, f32)>,
     pub video_render: Option<unsafe extern "C" fn(*mut c_void, *mut gs_effect_t)>,
     pub filter_video: unused,
-    pub filter_audio: unused,
+    pub filter_audio: Option<unsafe extern "C" fn(*mut c_void, *mut obs_audio_data) -> *mut obs_audio_data>,
     pub enum_active_sources: unused,
     pub save: unused,
     pub load: unused,
@@ -142,6 +153,9 @@ impl obs_source_info {
 pub type obs_property_modified_t =
     unsafe extern "C" fn(*mut obs_properties_t, *mut obs_property_t, *mut obs_data_t) -> bool;
 
+pub type obs_property_clicked_t =
+    unsafe extern "C" fn(*mut obs_properties_t, *mut obs_property_t, *mut c_void) -> bool;
+
 #[cfg_attr(windows, link(name = "obs", kind = "raw-dylib"))]
 unsafe extern "C" {
     pub fn blog(level: c_int, format: *const c_char, ...);
@@ -177,6 +191,49 @@ unsafe extern "C" {
     pub fn obs_property_float_set_suffix(p: *mut obs_property_t, suffix: *const c_char);
     pub fn obs_property_set_visible(p: *mut obs_property_t, visible: bool);
     pub fn obs_property_set_modified_callback(p: *mut obs_property_t, callback: obs_property_modified_t);
+
+    pub fn obs_properties_add_button2(
+        p: *mut obs_properties_t,
+        name: *const c_char,
+        text: *const c_char,
+        callback: Option<obs_property_clicked_t>,
+        private: *mut c_void,
+    ) -> *mut obs_property_t;
+    pub fn obs_property_button_set_type(p: *mut obs_property_t, kind: c_int);
+    pub fn obs_property_button_set_url(p: *mut obs_property_t, url: *const c_char);
+
+    pub fn obs_data_create() -> *mut obs_data_t;
+    pub fn obs_data_release(data: *mut obs_data_t);
+    pub fn obs_data_set_int(data: *mut obs_data_t, name: *const c_char, value: c_longlong);
+    pub fn obs_data_set_double(data: *mut obs_data_t, name: *const c_char, value: f64);
+
+    pub fn obs_get_audio() -> *mut audio_t;
+    pub fn audio_output_get_sample_rate(audio: *const audio_t) -> u32;
+
+    pub fn obs_enum_sources(callback: unsafe extern "C" fn(*mut c_void, *mut obs_source_t) -> bool, param: *mut c_void);
+    pub fn obs_get_source_by_uuid(uuid: *const c_char) -> *mut obs_source_t;
+    pub fn obs_obj_get_data(object: *mut c_void) -> *mut c_void;
+    pub fn obs_source_create(
+        id: *const c_char,
+        name: *const c_char,
+        settings: *mut obs_data_t,
+        hotkeys: *mut obs_data_t,
+    ) -> *mut obs_source_t;
+    pub fn obs_source_get_ref(source: *mut obs_source_t) -> *mut obs_source_t;
+    pub fn obs_source_release(source: *mut obs_source_t);
+    pub fn obs_source_get_name(source: *const obs_source_t) -> *const c_char;
+    pub fn obs_source_get_uuid(source: *const obs_source_t) -> *const c_char;
+    pub fn obs_source_get_unversioned_id(source: *const obs_source_t) -> *const c_char;
+    pub fn obs_source_get_output_flags(source: *const obs_source_t) -> u32;
+    pub fn obs_source_enabled(source: *const obs_source_t) -> bool;
+    pub fn obs_source_set_enabled(source: *mut obs_source_t, enabled: bool);
+    pub fn obs_source_update(source: *mut obs_source_t, settings: *mut obs_data_t);
+    pub fn obs_source_filter_add(source: *mut obs_source_t, filter: *mut obs_source_t);
+    pub fn obs_source_enum_filters(
+        source: *mut obs_source_t,
+        callback: unsafe extern "C" fn(*mut obs_source_t, *mut obs_source_t, *mut c_void),
+        param: *mut c_void,
+    );
 
     pub fn obs_filter_get_target(filter: *mut obs_source_t) -> *mut obs_source_t;
     pub fn obs_filter_get_parent(filter: *mut obs_source_t) -> *mut obs_source_t;

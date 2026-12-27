@@ -24,3 +24,23 @@ version = "0.1.0"
 dependencies = [
  "obs-sys",
 ]
+
+[[package]]
+name = "sound-desk"
+version = "0.1.0"
+dependencies = [
+ "obs-sys",
+ "sound-desk-dsp",
+ "sound-desk-server",
+]
+
+[[package]]
+name = "sound-desk-dsp"
+version = "0.1.0"
+
+[[package]]
+name = "sound-desk-server"
+version = "0.1.0"
+dependencies = [
+ "sound-desk-dsp",
+]
