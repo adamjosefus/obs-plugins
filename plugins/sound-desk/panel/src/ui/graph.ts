@@ -1,4 +1,4 @@
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { type PointerEvent, useLayoutEffect, useRef, useState } from "react";
 
 export type Point = { readonly x: number; readonly y: number };
 
@@ -12,13 +12,16 @@ export const useGraph = <Handle extends string>(
   const [dragged, setDragged] = useState<Handle | null>(null);
   const [touched, setTouched] = useState<Handle | null>(null);
 
-  useEffect(() => {
+  // Measured before the first paint, or the handles would jump right after it.
+  useLayoutEffect(() => {
     const svg = ref.current;
     if (!svg) return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const { width, height } = entry.contentRect;
+    const fit = ({ width, height }: { readonly width: number; readonly height: number }) => {
       if (width > 0 && height > 0) setSize({ width, height });
+    };
+    fit(svg.getBoundingClientRect());
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) fit(entry.contentRect);
     });
     observer.observe(svg);
     return () => observer.disconnect();
