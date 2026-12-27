@@ -1,0 +1,85 @@
+import { useEffect, useState } from "react";
+import { changeFilter, listen } from "./connection.ts";
+import type { Changes, DeskState, Kind, Meters } from "./protocol.ts";
+
+const SILENCE: Meters = { spectrum: null, comp: null };
+const REMEMBERED = "sound-desk-source";
+/** How long our own change wins over what the plugin reports. */
+const SETTLE_MS = 700;
+
+type Draft = { readonly value: number; readonly at: number };
+type Drafts = Readonly<Record<Kind, Readonly<Record<string, Draft>>>>;
+const NO_DRAFTS: Drafts = { eq: {}, comp: {} };
+
+const remembered = () => {
+  try {
+    return localStorage.getItem(REMEMBERED) ?? "";
+  } catch {
+    return "";
+  }
+};
+
+const remember = (source: string) => {
+  try {
+    localStorage.setItem(REMEMBERED, source);
+  } catch {
+    // Private mode: the panel just starts with the first source next time.
+  }
+};
+
+const fresh = (drafts: Drafts, now: number): Drafts => {
+  const keep = (kind: Kind) =>
+    Object.fromEntries(Object.entries(drafts[kind]).filter(([, { at }]) => now - at < SETTLE_MS));
+  return { eq: keep("eq"), comp: keep("comp") };
+};
+
+/** Settings as the user sees them: the plugin's, with changes still on the way on top. */
+export const withDrafts = <P extends Readonly<Record<string, { readonly value: number }>>>(
+  params: P,
+  drafts: Readonly<Record<string, Draft>>,
+): { readonly [K in keyof P]: number } => {
+  const values = Object.entries(params).map(([key, { value }]) => [key, drafts[key]?.value ?? value]);
+  return Object.fromEntries(values);
+};
+
+export const useDesk = () => {
+  const [source, setSource] = useState(remembered);
+  const [state, setState] = useState<DeskState | null>(null);
+  const [meters, setMeters] = useState(SILENCE);
+  const [online, setOnline] = useState(true);
+  const [drafts, setDrafts] = useState(NO_DRAFTS);
+
+  useEffect(
+    () =>
+      listen(source, {
+        onOnline: (now) => {
+          setOnline(now);
+          if (!now) setMeters(SILENCE);
+        },
+        onMeters: setMeters,
+        onState: (next) => {
+          setState(next);
+          setDrafts((old) => fresh(old, Date.now()));
+          // The wanted source may be gone: follow the one the plugin picked.
+          setSource(next.source);
+        },
+      }),
+    [source],
+  );
+
+  const selectSource = (id: string) => {
+    remember(id);
+    setDrafts(NO_DRAFTS);
+    setMeters(SILENCE);
+    setSource(id);
+  };
+
+  const change = (kind: Kind, changes: Changes) => {
+    const at = Date.now();
+    const added = Object.fromEntries(Object.entries(changes).map(([key, value]) => [key, { value, at }]));
+    setDrafts((old) => ({ ...old, [kind]: { ...old[kind], ...added } }));
+    changeFilter({ source, kind }, changes);
+  };
+
+  return { source, state, meters, online, drafts, selectSource, change };
+};
