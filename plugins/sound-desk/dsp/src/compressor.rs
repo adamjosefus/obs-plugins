@@ -15,6 +15,8 @@ pub const COMP: [Param; 6] = [
 pub type CompValues = [f32; COMP.len()];
 
 const SILENCE: f32 = -120.0;
+/// Meters stop here, so one broken sample cannot hold them up for long.
+const LOUDEST: f32 = 24.0;
 
 /// Output level for an input level, both in dB, without makeup gain.
 pub fn static_curve(threshold: f32, ratio: f32, knee: f32, input: f32) -> f32 {
@@ -82,7 +84,7 @@ impl Compressor {
         if !(self.released.is_finite() && self.reduction.is_finite()) {
             (self.released, self.reduction) = (0.0, 0.0);
         }
-        CompMeters { input: to_db(loudest_in), output: to_db(loudest_out), reduction: most }
+        CompMeters { input: to_db(loudest_in).min(LOUDEST), output: to_db(loudest_out).min(LOUDEST), reduction: most }
     }
 }
 
@@ -147,7 +149,9 @@ mod tests {
     fn survives_broken_input() {
         let values = defaults(&COMP);
         let mut comp = Compressor::new(48_000.0, values);
-        comp.process(&mut [&mut [f32::NAN, f32::INFINITY]], values);
+        let meters = comp.process(&mut [&mut [f32::NAN, f32::INFINITY]], values);
+        // The panel gets these as JSON, which has no infinity.
+        assert!([meters.input, meters.output, meters.reduction].iter().all(|m| m.is_finite()), "{meters:?}");
         let mut sound = [0.1; 16];
         comp.process(&mut [&mut sound], values);
         assert!(sound.iter().all(|s| s.is_finite()));
