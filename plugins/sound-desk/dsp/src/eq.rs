@@ -27,6 +27,8 @@ const MAX_CHANNELS: usize = 8;
 /// Settings glide in steps of this many samples, so dragging does not click.
 const STEP: usize = 8;
 const GLIDE_SECONDS: f32 = 0.015;
+/// How long a cut takes to fade in or out.
+const FADE_SECONDS: f32 = 0.03;
 
 /// State-variable filter by A. Simper (Cytomic). Unlike a classic biquad it
 /// stays stable and quiet while its settings move.
@@ -43,8 +45,6 @@ struct Memory {
 }
 
 impl Coefficients {
-    const BYPASS: Self = Self { a: [0.0; 3], mix: [1.0, 0.0, 0.0] };
-
     fn new(rate: f32, frequency: f32, k: f32, mix: [f32; 3]) -> Self {
         let g = (PI * (frequency / rate).min(0.49)).tan();
         let a1 = 1.0 / (1.0 + g * (g + k));
@@ -52,17 +52,11 @@ impl Coefficients {
     }
 
     fn low_cut(rate: f32, frequency: f32) -> Self {
-        if frequency <= LOW_CUT_OFF * 1.001 {
-            return Self::BYPASS;
-        }
         let k = std::f32::consts::SQRT_2;
         Self::new(rate, frequency, k, [1.0, -k, -1.0])
     }
 
     fn high_cut(rate: f32, frequency: f32) -> Self {
-        if frequency >= HIGH_CUT_OFF * 0.999 {
-            return Self::BYPASS;
-        }
         Self::new(rate, frequency, std::f32::consts::SQRT_2, [0.0, 0.0, 1.0])
     }
 
@@ -72,7 +66,9 @@ impl Coefficients {
         Self::new(rate, frequency, k, [1.0, k * (a * a - 1.0), 0.0])
     }
 
-    fn run(&self, memory: &mut Memory, samples: &mut [f32]) {
+    /// `share` of the filtered sound in the result, at the start and at the end.
+    fn run(&self, memory: &mut Memory, samples: &mut [f32], share: (f32, f32)) {
+        let (mut wet, step) = (share.0, (share.1 - share.0) / STEP as f32);
         let [a1, a2, a3] = self.a;
         let [m0, m1, m2] = self.mix;
         let Memory { mut ic1, mut ic2 } = *memory;
@@ -83,7 +79,8 @@ impl Coefficients {
             let v2 = ic2 + a2 * ic1 + a3 * v3;
             ic1 = 2.0 * v1 - ic1;
             ic2 = 2.0 * v2 - ic2;
-            *sample = m0 * v0 + m1 * v1 + m2 * v2;
+            wet += step;
+            *sample = v0 + wet * (m0 * v0 + m1 * v1 + m2 * v2 - v0);
         }
         // Drop broken input and the endless tiny tail that slows CPUs down.
         let keep = |v: f32| if v.is_finite() && v.abs() > 1e-15 { v } else { 0.0 };
@@ -97,6 +94,9 @@ pub struct Eq {
     /// Settings in use right now, on the scale they glide along.
     current: EqValues,
     filters: [Coefficients; FILTERS],
+    /// 1 for a filter in use, 0 for a cut that is off, between them while it
+    /// fades. Switching at once would click, a cut shifts the phase.
+    share: [f32; FILTERS],
     memory: [[Memory; FILTERS]; MAX_CHANNELS],
 }
 
@@ -106,6 +106,13 @@ fn to_glide(values: EqValues) -> EqValues {
 
 fn from_glide(values: EqValues) -> EqValues {
     std::array::from_fn(|i| if EQ[i].scale == Scale::Log { values[i].exp() } else { values[i] })
+}
+
+/// The share each filter should have. A cut at the end of its range is off.
+fn wanted_share(values: EqValues) -> [f32; FILTERS] {
+    let [low, high, ..] = values;
+    let on = |on: bool| if on { 1.0 } else { 0.0 };
+    [on(low > LOW_CUT_OFF * 1.001), 1.0, 1.0, 1.0, on(high < HIGH_CUT_OFF * 0.999)]
 }
 
 fn design(rate: f32, values: EqValues) -> [Coefficients; FILTERS] {
@@ -126,12 +133,15 @@ impl Eq {
             glide: 1.0 - (-(STEP as f32) / (GLIDE_SECONDS * rate)).exp(),
             current: to_glide(values),
             filters: design(rate, values),
+            share: wanted_share(values),
             memory: [[Memory::default(); FILTERS]; MAX_CHANNELS],
         }
     }
 
     pub fn process(&mut self, channels: &mut [&mut [f32]], values: EqValues) {
         let target = to_glide(values);
+        let wanted = wanted_share(values);
+        let fade = STEP as f32 / (FADE_SECONDS * self.rate);
         let frames = channels.iter().map(|c| c.len()).max().unwrap_or(0);
         for start in (0..frames).step_by(STEP) {
             if self.current != target {
@@ -141,11 +151,21 @@ impl Eq {
                 }
                 self.filters = design(self.rate, from_glide(self.current));
             }
+            let before = self.share;
+            for (share, goal) in self.share.iter_mut().zip(wanted) {
+                *share += (goal - *share).clamp(-fade, fade);
+            }
             for (channel, memory) in channels.iter_mut().zip(&mut self.memory) {
                 let end = (start + STEP).min(channel.len());
                 let Some(samples) = channel.get_mut(start..end) else { continue };
-                for (filter, memory) in self.filters.iter().zip(memory) {
-                    filter.run(memory, samples);
+                for (i, (filter, memory)) in self.filters.iter().zip(memory).enumerate() {
+                    let share = (before[i], self.share[i]);
+                    if share == (0.0, 0.0) {
+                        // Old sound must not come back with the next fade in.
+                        *memory = Memory::default();
+                    } else {
+                        filter.run(memory, samples, share);
+                    }
                 }
             }
         }
@@ -216,6 +236,20 @@ mod tests {
         // A 200 Hz sine boosted by 18 dB moves at most 0.052 per sample.
         let step = sound.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
         assert!(step < 0.06, "largest step {step}");
+    }
+
+    #[test]
+    fn switching_the_cuts_makes_no_clicks() {
+        for (cut, off, on) in [(0, LOW_CUT_OFF, 100.0), (0, LOW_CUT_OFF, 1_000.0), (1, HIGH_CUT_OFF, 5_000.0), (1, HIGH_CUT_OFF, 300.0)] {
+            let mut eq = Eq::new(RATE, defaults(&EQ));
+            let mut sound: Vec<f32> = (0..96_000).map(|i| (i as f32 * 2.0 * PI * 50.0 / RATE).sin() * 0.5).collect();
+            for (i, block) in sound.chunks_mut(12_000).enumerate() {
+                eq.process(&mut [block], with(&[(cut, if i % 2 == 0 { off } else { on })]));
+            }
+            // The sine alone moves at most 0.0033 per sample.
+            let step = sound.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(step < 0.005, "cut {cut} at {on} Hz: largest step {step}");
+        }
     }
 
     #[test]
