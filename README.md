@@ -52,8 +52,11 @@ In OBS: right-click a source → Filters → Effect Filters → **+** → Fast B
 Put the panel into OBS once: **Docks → Custom Browser Docks**, name `Sound Desk`, URL `http://127.0.0.1:47830`.
 Then pick a sound source in the panel and add an equalizer or a compressor to it.
 
-- **Equalizer**: drag the points. H and V cut lows and highs, 1 to 3 are bands. Double-click a band to reset it.
-- **Compressor**: drag P (threshold), S (ratio) and H (knee).
+- **Equalizer**: drag the points. L and H cut lows and highs, 1 to 3 are bands. Double-click a band to reset
+  its gain.
+- **Compressor**: drag T (threshold), R (ratio) and K (knee).
+
+In Czech the points are H, V and P, S, H.
 
 Both are ordinary OBS filters: they are saved with the scene collection and also have plain sliders in the
 Filters window. The panel reacts only to this computer. A second copy of OBS uses the next port, 47831.
