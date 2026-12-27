@@ -185,7 +185,7 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
         {
             let display = XOpenDisplay(ptr::null());
             check(!display.is_null(), "open X display");
-            obs_set_nix_platform(0); // X11 through EGL
+            obs_set_nix_platform(1); // X11 through EGL
             obs_set_nix_platform_display(display);
         }
         check(obs_startup(c"cs-CZ".as_ptr(), ptr::null(), ptr::null_mut()), "obs_startup");

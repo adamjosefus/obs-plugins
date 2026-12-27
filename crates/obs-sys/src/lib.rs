@@ -35,12 +35,18 @@ pub const OBS_COMBO_TYPE_LIST: c_int = 2;
 pub const OBS_COMBO_FORMAT_INT: c_int = 1;
 
 pub type gs_color_format = c_int;
+pub const GS_RGBA: gs_color_format = 3;
 pub const GS_RGBA16F: gs_color_format = 9;
 
 pub type gs_color_space = c_int;
 pub const GS_CS_SRGB: gs_color_space = 0;
 pub const GS_CS_SRGB_16F: gs_color_space = 1;
 pub const GS_CS_709_EXTENDED: gs_color_space = 2;
+
+/// Inline in the C headers, so libobs does not export it.
+pub const fn gs_get_format_from_space(space: gs_color_space) -> gs_color_format {
+    if space == GS_CS_SRGB { GS_RGBA } else { GS_RGBA16F }
+}
 
 pub const GS_ZS_NONE: c_int = 0;
 pub const GS_CLEAR_COLOR: u32 = 1;
@@ -201,7 +207,6 @@ unsafe extern "C" {
     pub fn gs_texrender_get_texture(t: *const gs_texrender_t) -> *mut gs_texture_t;
     pub fn gs_texrender_get_format(t: *const gs_texrender_t) -> gs_color_format;
 
-    pub fn gs_get_format_from_space(space: gs_color_space) -> gs_color_format;
     pub fn gs_get_linear_srgb() -> bool;
     pub fn gs_set_linear_srgb(enable: bool) -> bool;
     pub fn gs_enable_framebuffer_srgb(enable: bool);

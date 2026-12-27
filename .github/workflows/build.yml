@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --locked
       - run: cargo clippy --locked -- -D warnings
@@ -37,7 +37,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
       - run: rustup update stable --no-self-update && rustup default stable
         shell: bash
@@ -66,7 +66,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: oven-sh/setup-bun@v2
       - run: rustup update stable --no-self-update && rustup default stable
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
