@@ -23,6 +23,8 @@ struct Key {
 pub struct Gpu {
     effect: Effect,
     capture: Target,
+    /// The capture with transparent space around it, for soft edges.
+    padded: Target,
     /// One target per pass except the last, which draws straight to the scene.
     targets: Vec<Target>,
     passes: Vec<Pass>,
@@ -37,6 +39,7 @@ impl Gpu {
         Some(Self {
             effect: unsafe { Effect::new()? },
             capture: Target(ptr::null_mut()),
+            padded: Target(ptr::null_mut()),
             targets: Vec::new(),
             passes: Vec::new(),
             planned_for: None,
@@ -61,6 +64,9 @@ impl Gpu {
         if self.planned_for != Some((settings, size)) {
             self.passes = plan(settings, size);
             self.targets.truncate(self.passes.len().saturating_sub(1));
+            if pad == (0, 0) {
+                self.padded = Target(ptr::null_mut());
+            }
             self.planned_for = Some((settings, size));
         }
         let Some((&last, offscreen)) = self.passes.split_last() else {
@@ -73,8 +79,17 @@ impl Gpu {
 
             if self.fresh != Some(key) {
                 self.fresh = None;
-                if !self.capture.draw(gs_get_format_from_space(space), size, space, || capture(filter, size, pad)) {
+                let format = gs_get_format_from_space(space);
+                // Exactly the size of the source: a scene also draws what lies
+                // outside its canvas, and that must stay hidden.
+                if !self.capture.draw(format, source_size, space, || capture(filter)) {
                     return false;
+                }
+                if pad != (0, 0) {
+                    let (effect, picture) = (&self.effect, self.capture.texture());
+                    if !self.padded.draw(format, size, space, || surround(effect, picture, source_size, pad)) {
+                        return false;
+                    }
                 }
                 self.targets.resize_with(offscreen.len(), || Target(ptr::null_mut()));
                 for (i, &pass) in offscreen.iter().enumerate() {
@@ -113,21 +128,38 @@ impl Gpu {
     unsafe fn input(&self, i: usize, size: Size) -> (*mut gs_texture_t, Size) {
         match i.checked_sub(1) {
             Some(before) => (unsafe { self.targets[before].texture() }, self.passes[before].size),
-            None => (unsafe { self.capture.texture() }, size),
+            None if self.padded.0.is_null() => (unsafe { self.capture.texture() }, size),
+            None => (unsafe { self.padded.texture() }, size),
         }
     }
 }
 
-/// Draws the source into the middle of a transparent, padded canvas.
-unsafe fn capture(filter: *mut obs_source_t, size: Size, pad: (u32, u32)) {
-    let (left, top) = (-(pad.0 as f32), -(pad.1 as f32));
-    let transparent = vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+unsafe fn clear() {
+    unsafe { gs_clear(GS_CLEAR_COLOR, &vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }, 0.0, 0) }
+}
+
+/// Draws the source on transparency.
+unsafe fn capture(filter: *mut obs_source_t) {
     unsafe {
         gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-        gs_clear(GS_CLEAR_COLOR, &transparent, 0.0, 0);
-        gs_ortho(left, left + size.0 as f32, top, top + size.1 as f32, -100.0, 100.0);
+        clear();
         // Draws whatever is below this filter, for every kind of source.
         obs_source_skip_video_filter(filter);
+    }
+}
+
+/// Copies the picture unchanged into the middle of a transparent canvas.
+unsafe fn surround(effect: &Effect, picture: *mut gs_texture_t, size: Size, pad: (u32, u32)) {
+    unsafe {
+        let previous = gs_framebuffer_srgb_enabled();
+        gs_enable_framebuffer_srgb(false);
+        clear();
+        gs_enable_blending(false);
+        gs_matrix_push();
+        gs_matrix_translate3f(pad.0 as f32, pad.1 as f32, 0.0);
+        effect.draw(Pass { kernel: Kernel::Copy, size }, picture, size, false);
+        gs_matrix_pop();
+        gs_enable_framebuffer_srgb(previous);
     }
 }
 
