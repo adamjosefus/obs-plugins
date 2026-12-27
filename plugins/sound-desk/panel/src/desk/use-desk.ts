@@ -42,8 +42,16 @@ export const withDrafts = <P extends Readonly<Record<string, { readonly value: n
   return Object.fromEntries(values);
 };
 
+/**
+ * The source to show: the wanted one whenever OBS has it, else what the plugin
+ * picked. OBS drops its sources while it restarts or switches scene collections.
+ */
+export const follow = (wanted: string, { source, sources }: Pick<DeskState, "source" | "sources">): string =>
+  sources.some(({ id }) => id === wanted) ? wanted : source;
+
 export const useDesk = () => {
-  const [source, setSource] = useState(remembered);
+  const [wanted, setWanted] = useState(remembered);
+  const [source, setSource] = useState(wanted);
   const [state, setState] = useState<DeskState | null>(null);
   const [meters, setMeters] = useState(SILENCE);
   const [online, setOnline] = useState(true);
@@ -58,19 +66,22 @@ export const useDesk = () => {
         },
         onMeters: setMeters,
         onState: (next) => {
+          const shown = follow(wanted, next);
           setState(next);
-          setDrafts((old) => fresh(old, Date.now()));
-          // The wanted source may be gone: follow the one the plugin picked.
-          setSource(next.source);
+          setDrafts((old) => (shown === source ? fresh(old, Date.now()) : NO_DRAFTS));
+          setSource(shown);
+          // Nothing chosen yet: stay with the first source we get.
+          if (wanted === "") setWanted(shown);
         },
       }),
-    [source],
+    [source, wanted],
   );
 
   const selectSource = (id: string) => {
     remember(id);
     setDrafts(NO_DRAFTS);
     setMeters(SILENCE);
+    setWanted(id);
     setSource(id);
   };
 
