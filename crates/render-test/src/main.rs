@@ -40,6 +40,7 @@ unsafe extern "C" {
     fn obs_init_module(module: *mut obs_module_t) -> bool;
     fn obs_source_create_private(id: *const c_char, name: *const c_char, s: *mut obs_data_t) -> *mut obs_source_t;
     fn obs_source_filter_add(source: *mut obs_source_t, filter: *mut obs_source_t);
+    fn obs_source_filter_remove(source: *mut obs_source_t, filter: *mut obs_source_t);
     fn obs_source_update(source: *mut obs_source_t, settings: *mut obs_data_t);
     fn obs_source_video_render(source: *mut obs_source_t);
     fn obs_source_properties(source: *const obs_source_t) -> *mut obs_properties_t;
@@ -73,6 +74,8 @@ const N: usize = SIZE as usize;
 /// Size of the white rectangle the test source draws on transparency.
 static WHITE_W: AtomicU32 = AtomicU32::new(SIZE);
 static WHITE_H: AtomicU32 = AtomicU32::new(SIZE);
+/// Its brightness in percent, as stored in the picture.
+static BRIGHTNESS: AtomicU32 = AtomicU32::new(100);
 
 unsafe extern "C" fn card_name(_: *mut c_void) -> *const c_char {
     c"Test card".as_ptr()
@@ -90,8 +93,9 @@ unsafe extern "C" fn card_render(_: *mut c_void, _: *mut gs_effect_t) {
     const OBS_EFFECT_SOLID: c_int = 3;
     unsafe {
         let solid = obs_get_base_effect(OBS_EFFECT_SOLID);
-        let white = vec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 };
-        gs_effect_set_vec4(gs_effect_get_param_by_name(solid, c"color".as_ptr()), &white);
+        let v = BRIGHTNESS.load(Ordering::Relaxed) as f32 / 100.0;
+        let color = vec4 { x: v, y: v, z: v, w: 1.0 };
+        gs_effect_set_vec4(gs_effect_get_param_by_name(solid, c"color".as_ptr()), &color);
         while gs_effect_loop(solid, c"Solid".as_ptr()) {
             gs_draw_sprite(ptr::null_mut(), 0, WHITE_W.load(Ordering::Relaxed), WHITE_H.load(Ordering::Relaxed));
         }
@@ -291,14 +295,17 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
             if algorithm == 2 && quality != 1 {
                 continue;
             }
-            for radius in [3.0, 6.0, 10.0, 20.0, 35.0, 60.0, 100.0, 150.0] {
+            // Blurs this weak are the same at every quality.
+            let weak: &[f64] = if quality == 1 { &[0.5, 1.0, 2.0] } else { &[] };
+            for &radius in weak.iter().chain(&[3.0, 6.0, 10.0, 20.0, 35.0, 60.0, 100.0, 150.0]) {
                 let label = format!("{name:8} {quality_name:8} radius {radius:5}");
                 let blur = Blur { algorithm, quality, radius, direction: 0, edges: 0 };
                 let linear = radius != 20.0; // cover both color paths
 
                 let flat = unsafe { rig.render(rig.source, (SIZE, SIZE), blur, linear) };
                 let error = flat.iter().flatten().map(|v| (v - 1.0).abs()).fold(0.0, f32::max);
-                report(error < 0.01, format!("{label} keeps brightness, max error {error:.4}"));
+                let finite = flat.iter().flatten().all(|v| v.is_finite());
+                report(finite && error < 0.01, format!("{label} keeps brightness, max error {error:.4}"));
 
                 for (axis, edge) in [("x", half), ("y", half + 11)] {
                     // One edge on the grid of the downsampled textures, one off it.
@@ -320,6 +327,20 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
             }
         }
     }
+
+    // White and transparent look the same in every color space. Gray does not.
+    BRIGHTNESS.store(50, Ordering::Relaxed);
+    for (algorithm, name) in algorithms {
+        for (linear, expected) in [(true, 0.2140), (false, 0.5)] {
+            for edges in [0, 1] {
+                let blur = Blur { algorithm, quality: 1, radius: 40.0, direction: 0, edges };
+                let gray = unsafe { rig.render(rig.source, (SIZE, SIZE), blur, linear) }[N * 512 + 512];
+                let ok = gray[..3].iter().all(|v| (v - expected).abs() < 0.005) && (gray[3] - 1.0).abs() < 0.005;
+                report(ok, format!("{name:8} keeps gray, linear {linear}, edges {edges}: {gray:?}"));
+            }
+        }
+    }
+    BRIGHTNESS.store(100, Ordering::Relaxed);
 
     // Edges and direction, measured on a source that sits inside a scene.
     CARD.store(half, Ordering::Relaxed);
@@ -351,6 +372,30 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
                     );
                 }
             }
+        }
+    }
+
+    // The filter on a scene whose content reaches past the canvas.
+    CARD.store(SIZE, Ordering::Relaxed);
+    let canvas = unsafe {
+        obs_source_filter_remove(rig.source, rig.filter);
+        obs_source_filter_add(rig.scene, rig.filter);
+        obs_source_get_base_width(rig.scene) as usize
+    };
+    check(canvas > 512 && canvas < N - 100, &format!("scene is {canvas} px wide"));
+    for (algorithm, name) in algorithms {
+        for (edges, edges_name) in [(0, "repeat"), (1, "transparent")] {
+            let radius = 40.0;
+            let blur = Blur { algorithm, quality: 1, radius, direction: 1, edges };
+            let picture = unsafe { rig.render(rig.scene, (SIZE, SIZE), blur, true) };
+            let profile: Vec<f32> = (450..N).map(|x| picture[N * 300 + x][3]).collect();
+            let (position, sigma) = measure_edge(&profile);
+            let position = position + 450.0;
+            let shape = if edges == 1 { (sigma / (radius / 2.0) - 1.0).abs() < 0.08 } else { sigma < 0.05 };
+            report(
+                shape && (position - canvas as f64).abs() < 0.6,
+                format!("{name:8} {edges_name:11} hides what is outside the scene: edge at {position:.2}, sigma {sigma:.2}"),
+            );
         }
     }
     failures
