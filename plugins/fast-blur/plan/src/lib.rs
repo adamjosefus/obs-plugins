@@ -117,9 +117,15 @@ fn gaussian(axis: Axis, sigma: f32) -> Kernel {
     Kernel::Gaussian { axis, sigma }
 }
 
-/// A box of width `2r + 1` has variance `((2r + 1)^2 - 1) / 12`.
+/// `n` whole texels on each side have variance `n(n + 1) / 3`. The rest of the
+/// strength comes from a fraction of the next texel.
 fn box_blur(axis: Axis, sigma: f32) -> Kernel {
-    Kernel::Box { axis, radius: ((12.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0 }
+    let variance = sigma * sigma;
+    let whole = (((12.0 * variance + 1.0).sqrt() - 1.0) / 2.0).floor();
+    let width = 2.0 * whole + 1.0;
+    let missing = variance - whole * (whole + 1.0) / 3.0;
+    let fraction = width * missing / (2.0 * ((whole + 1.0).powi(2) - variance));
+    Kernel::Box { axis, radius: whole + fraction.clamp(0.0, 1.0) }
 }
 
 /// Only blurred axes shrink; the other one must stay pixel-exact.
@@ -203,9 +209,29 @@ pub struct Taps {
 }
 
 /// `params`: `exp(-1/2s^2)` and `exp(-1/s^2)`, the seeds of the shader recurrence.
+///
+/// `s` is a little wider than `sigma`, because reading whole texels only, and
+/// only the nearest ones, makes the blur weaker. Tiny blurs would vanish.
 pub fn gaussian_taps(sigma: f32) -> Taps {
-    let k = 1.0 / (2.0 * sigma * sigma);
-    Taps { pairs: (3.0 * sigma / 2.0).ceil() as i32, params: [(-k).exp(), (-2.0 * k).exp(), 0.0, 0.0] }
+    let pairs = (3.0 * sigma / 2.0).ceil() as i32;
+    // Bisection: the variance grows with `s` but has no simple inverse.
+    let (low, high) = (0..20).fold((sigma, 1.5 * sigma + 0.5), |(low, high), _| {
+        let middle = (low + high) / 2.0;
+        if gaussian_variance(middle, pairs) < sigma * sigma { (middle, high) } else { (low, middle) }
+    });
+    let s = (low + high) / 2.0;
+    let k = 1.0 / (2.0 * s * s);
+    Taps { pairs, params: [(-k).exp(), (-2.0 * k).exp(), 0.0, 0.0] }
+}
+
+/// Variance the shader really reaches when it reads `2 * pairs` texels per side.
+fn gaussian_variance(s: f32, pairs: i32) -> f32 {
+    let (spread, total) = (1..=2 * pairs).fold((0.0, 1.0), |(spread, total), i| {
+        let distance2 = (i * i) as f32;
+        let weight = 2.0 * (-distance2 / (2.0 * s * s)).exp();
+        (spread + distance2 * weight, total + weight)
+    });
+    spread / total
 }
 
 /// `params`: offset and weight of the fractional edge, and `1 / total weight`.
@@ -307,6 +333,28 @@ mod tests {
         assert_eq!(padding(base), (0, 0));
         assert_eq!(padding(soft), (31, 31));
         assert_eq!(padding(Settings { direction: Direction::Horizontal, ..soft }), (31, 0));
+    }
+
+    /// Variance of weights read from a texel and its neighbours on both sides.
+    fn variance(weights: impl Fn(i32) -> f32) -> f32 {
+        let (spread, total) = (1..200).fold((0.0, weights(0)), |(spread, total), i| {
+            (spread + 2.0 * (i * i) as f32 * weights(i), total + 2.0 * weights(i))
+        });
+        spread / total
+    }
+
+    #[test]
+    fn separable_blurs_have_the_promised_strength() {
+        for hundredth in 5..=1600 {
+            let sigma = hundredth as f32 / 100.0;
+            let Taps { pairs, params: [seed, ..] } = gaussian_taps(sigma);
+            let gauss = variance(|i| if i <= 2 * pairs { seed.powi(i * i) } else { 0.0 });
+            assert!((gauss.sqrt() / sigma - 1.0).abs() < 0.01, "gaussian {sigma}: {}", gauss.sqrt());
+
+            let Kernel::Box { radius, .. } = box_blur(Axis::X, sigma) else { panic!() };
+            let boxed = variance(|i| (radius + 1.0 - i as f32).clamp(0.0, 1.0));
+            assert!((boxed.sqrt() / sigma - 1.0).abs() < 0.01, "box {sigma}: {}", boxed.sqrt());
+        }
     }
 
     #[test]
