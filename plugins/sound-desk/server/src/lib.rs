@@ -11,11 +11,11 @@ pub use model::{Filter, Meters, State};
 
 use request::Request;
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// First port to try. The next ones serve further copies of OBS.
 pub const PORT: u16 = 47830;
@@ -24,7 +24,10 @@ const MAX_CONNECTIONS: usize = 24;
 const FRAME: Duration = Duration::from_millis(40);
 /// Compare settings on every n-th frame only.
 const FRAMES_PER_STATE: u32 = 5;
+/// For a whole request, and for a client that stops reading.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// How often a waiting connection checks whether the server stops.
+const PATIENCE: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -86,29 +89,41 @@ struct Context {
 }
 
 fn accept(listener: &TcpListener, context: &Context) {
-    let mut connections: Vec<JoinHandle<()>> = Vec::new();
+    let mut connections: Vec<(JoinHandle<()>, TcpStream)> = Vec::new();
     while !context.stop.load(Ordering::Relaxed) {
-        connections.retain(|c| !c.is_finished());
+        connections.retain(|(thread, _)| !thread.is_finished());
         match listener.accept() {
             Ok((stream, _)) if connections.len() < MAX_CONNECTIONS => {
                 let context = context.clone();
+                let Ok(handle) = stream.try_clone() else { continue };
                 let connection = thread::Builder::new().name("sound-desk-client".into());
                 // A panel that goes away mid-answer is not an error worth telling.
-                connections.extend(connection.spawn(move || drop(serve(stream, &context))));
+                let thread = connection.spawn(move || {
+                    let _ = serve(&stream, &context);
+                    // Our copy in `connections` would keep it open.
+                    let _ = stream.shutdown(Shutdown::Both);
+                });
+                connections.extend(thread.map(|thread| (thread, handle)));
             }
             Ok(_) => {}
             Err(_) => thread::sleep(Duration::from_millis(15)),
         }
     }
-    connections.into_iter().for_each(|c| drop(c.join()));
+    // OBS waits for this when it closes, so do not wait for slow clients.
+    for (_, stream) in &connections {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+    connections.into_iter().for_each(|(thread, _)| drop(thread.join()));
 }
 
-fn serve(mut stream: TcpStream, context: &Context) -> io::Result<()> {
+fn serve(mut stream: &TcpStream, context: &Context) -> io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_read_timeout(Some(PATIENCE))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
-    let Some(request) = Request::read(&mut stream)? else {
+    let start = Instant::now();
+    let give_up = || start.elapsed() > TIMEOUT || context.stop.load(Ordering::Relaxed);
+    let Some(request) = Request::read(&mut stream, give_up)? else {
         return respond(&mut stream, "400 Bad Request", "text/plain", "bad request");
     };
     if !request.is_for(context.port) {
@@ -150,7 +165,7 @@ fn command(desk: &dyn Desk, path: &str, request: &Request) -> Option<bool> {
     }
 }
 
-fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &str) -> io::Result<()> {
+fn respond(stream: &mut impl Write, status: &str, kind: &str, body: &str) -> io::Result<()> {
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
          Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; \
@@ -162,7 +177,7 @@ fn respond(stream: &mut TcpStream, status: &str, kind: &str, body: &str) -> io::
 }
 
 /// Server-sent events: `meters` on every frame, `state` whenever it changes.
-fn events(stream: &mut TcpStream, context: &Context, source: &str) -> io::Result<()> {
+fn events(stream: &mut impl Write, context: &Context, source: &str) -> io::Result<()> {
     stream.write_all(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n\
           retry: 1000\n\n",
@@ -250,6 +265,28 @@ mod tests {
             *desk.0.lock().unwrap(),
             ["set a b Eq [(\"g1\", -4.5), (\"f1\", 200.0)]", "enable x Comp false"]
         );
+    }
+
+    #[test]
+    fn slow_clients_do_not_hold_up_the_end() {
+        let server = Server::start(Arc::new(Fake::default()), "").unwrap();
+        let port = server.port();
+        let idle = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let mut slow = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let drip = thread::spawn(move || {
+            for _ in 0..40 {
+                if slow.write_all(b"G").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        thread::sleep(Duration::from_millis(300));
+        let start = Instant::now();
+        drop(server);
+        assert!(start.elapsed() < Duration::from_millis(500), "took {:?} to stop", start.elapsed());
+        drip.join().unwrap();
+        drop(idle);
     }
 
     #[test]

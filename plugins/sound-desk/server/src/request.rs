@@ -1,6 +1,6 @@
 //! Just enough HTTP for our own panel.
 
-use std::io::{self, Read};
+use std::io::{self, ErrorKind, Read};
 
 const MAX_HEAD: usize = 8 * 1024;
 
@@ -13,12 +13,19 @@ pub struct Request {
 }
 
 impl Request {
-    /// `None` when the client does not speak our kind of HTTP.
-    pub fn read(stream: &mut impl Read) -> io::Result<Option<Self>> {
+    /// `None` when the client does not speak our kind of HTTP. Calls `give_up`
+    /// again and again, provided that reads of the stream time out.
+    pub fn read(stream: &mut impl Read, give_up: impl Fn() -> bool) -> io::Result<Option<Self>> {
         let mut head = Vec::new();
         let mut buffer = [0; 1024];
         while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-            let count = stream.read(&mut buffer)?;
+            if give_up() {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            let count = match stream.read(&mut buffer) {
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+                result => result?,
+            };
             if count == 0 || head.len() + count > MAX_HEAD {
                 return Ok(None);
             }
