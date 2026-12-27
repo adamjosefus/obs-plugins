@@ -4,7 +4,7 @@
 //! usage: render-test <plugin binary> <graphics module>
 
 use obs_sys::*;
-use std::ffi::{CStr, CString, c_char, c_int, c_longlong, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::process::exit;
 use std::ptr;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -39,15 +39,9 @@ unsafe extern "C" {
     fn obs_open_module(module: *mut *mut obs_module_t, path: *const c_char, data: *const c_char) -> c_int;
     fn obs_init_module(module: *mut obs_module_t) -> bool;
     fn obs_source_create_private(id: *const c_char, name: *const c_char, s: *mut obs_data_t) -> *mut obs_source_t;
-    fn obs_source_filter_add(source: *mut obs_source_t, filter: *mut obs_source_t);
-    fn obs_source_update(source: *mut obs_source_t, settings: *mut obs_data_t);
     fn obs_source_video_render(source: *mut obs_source_t);
     fn obs_source_properties(source: *const obs_source_t) -> *mut obs_properties_t;
     fn obs_properties_destroy(p: *mut obs_properties_t);
-    fn obs_data_create() -> *mut obs_data_t;
-    fn obs_data_release(data: *mut obs_data_t);
-    fn obs_data_set_int(data: *mut obs_data_t, name: *const c_char, value: c_longlong);
-    fn obs_data_set_double(data: *mut obs_data_t, name: *const c_char, value: f64);
     fn obs_get_total_frames() -> u32;
     fn obs_scene_create_private(name: *const c_char) -> *mut c_void;
     fn obs_scene_add(scene: *mut c_void, source: *mut obs_source_t) -> *mut c_void;

@@ -1,8 +1,23 @@
 [workspace]
 resolver = "3"
-members = ["crates/obs-sys", "plugins/fast-blur", "plugins/fast-blur/plan", "crates/render-test"]
+members = [
+    "crates/obs-sys",
+    "crates/render-test",
+    "plugins/fast-blur",
+    "plugins/fast-blur/plan",
+    "plugins/sound-desk",
+    "plugins/sound-desk/dsp",
+    "plugins/sound-desk/server",
+]
 # These need libobs at link time, so plain `cargo test` stays runnable anywhere.
-default-members = ["crates/obs-sys", "plugins/fast-blur", "plugins/fast-blur/plan"]
+default-members = [
+    "crates/obs-sys",
+    "plugins/fast-blur",
+    "plugins/fast-blur/plan",
+    "plugins/sound-desk",
+    "plugins/sound-desk/dsp",
+    "plugins/sound-desk/server",
+]
 
 [workspace.package]
 version = "0.1.0"

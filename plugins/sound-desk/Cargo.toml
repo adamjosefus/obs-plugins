@@ -1,0 +1,15 @@
+[package]
+name = "sound-desk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+obs-sys = { path = "../../crates/obs-sys" }
+sound-desk-dsp = { path = "dsp" }
+sound-desk-server = { path = "server" }
