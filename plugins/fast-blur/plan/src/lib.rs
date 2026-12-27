@@ -108,27 +108,38 @@ fn separable(sigma: f32, quality: Quality, size: Size, kernel: fn(Axis, f32) -> 
 /// `None` when the blur is weaker than the smallest one Dual Kawase can do.
 fn kawase(sigma: f32, size: Size) -> Option<Vec<Pass>> {
     let variance = sigma * sigma;
-    let offset_for = |levels: u32| {
-        let (fixed, per_offset2) = kawase_variance(levels);
-        (variance >= fixed).then(|| ((variance - fixed) / per_offset2).sqrt())
-    };
+    if variance < kawase_variance(1, 0.0) {
+        return None;
+    }
     let levels = (1..MAX_LEVELS)
-        .find(|&n| offset_for(n).is_some_and(|o| o <= MAX_KAWASE_OFFSET))
+        .find(|&n| kawase_variance(n, MAX_KAWASE_OFFSET) >= variance)
         .unwrap_or(MAX_LEVELS);
-    let offset = offset_for(levels)?;
+    // Bisection: the variance grows with the offset but has no simple inverse.
+    let (low, high) = (0..24).fold((0.0, 2.0 * MAX_KAWASE_OFFSET), |(low, high), _| {
+        let middle = (low + high) / 2.0;
+        if kawase_variance(levels, middle) < variance { (middle, high) } else { (low, middle) }
+    });
+    let offset = (low + high) / 2.0;
 
     let down = (1..=levels).map(|l| Pass { kernel: Kernel::Down { offset }, size: level_size(size, l) });
     let up = (0..levels).rev().map(|l| Pass { kernel: Kernel::Up { offset }, size: level_size(size, l) });
     Some(down.chain(up).collect())
 }
 
-/// Variance of the whole down/up chain is `fixed + per_offset2 * offset^2`.
-fn kawase_variance(levels: u32) -> (f32, f32) {
-    (0..levels).fold((0.0, 0.0), |(fixed, per), level| {
-        let fine = 4f32.powi(level as i32);
-        let coarse = fine * 4.0;
-        (fixed + 0.25 * fine + 0.1875 * coarse, per + 0.5 * fine + coarse / 3.0)
-    })
+/// Variance of the whole down/up chain along one axis, in source pixels squared.
+fn kawase_variance(levels: u32, offset: f32) -> f32 {
+    // A bilinear fetch between two texels blurs too: position `t` adds `t(1-t)`.
+    let fetch = |t: f32| {
+        let f = t - t.floor();
+        f * (1.0 - f)
+    };
+    let both_sides = |centre: f32, d: f32| (fetch(centre - d) + fetch(centre + d)) / 2.0;
+    // Down reads texel corners, up reads a quarter texel off centre.
+    let down = 0.5 * offset * offset + 0.5 * fetch(0.5) + 0.5 * both_sides(0.5, offset);
+    let up = offset * offset / 3.0
+        + (4.0 * both_sides(0.25, offset / 2.0) + both_sides(0.25, offset) + fetch(0.25)) / 6.0;
+    let all_levels = (4f32.powi(levels as i32) - 1.0) / 3.0;
+    all_levels * (down + 4.0 * up)
 }
 
 /// Shader inputs for one-sided sampling of a separable kernel. Neighbouring

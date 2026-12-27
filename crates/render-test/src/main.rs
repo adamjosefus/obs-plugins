@@ -238,6 +238,8 @@ unsafe fn run(plugin: &CStr, graphics: &CStr) -> u32 {
         let target = gs_texrender_create(GS_RGBA16F, GS_ZS_NONE);
         let stage = gs_stagesurface_create(SIZE, SIZE, GS_RGBA16F);
         obs_leave_graphics();
+        // The first frames are slow while the driver compiles shaders.
+        std::thread::sleep(std::time::Duration::from_secs(2));
         Rig { source, filter, target, stage }
     };
 
