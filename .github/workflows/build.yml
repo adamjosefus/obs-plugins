@@ -81,8 +81,12 @@ jobs:
       - name: Install with the wizard
         shell: pwsh
         run: |
+          # Something named like OBS runs meanwhile, to try whether the wizard notices
+          Copy-Item "$env:SystemRoot/System32/PING.EXE" "$env:RUNNER_TEMP/obs64.exe"
+          $obs = Start-Process "$env:RUNNER_TEMP/obs64.exe" '-n 300 127.0.0.1' -PassThru
           $setup = Start-Process dist/obs-plugins-windows-setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=setup.log' -Wait -PassThru
-          if ($setup.ExitCode -ne 0) { Get-Content setup.log; exit 1 }
+          Stop-Process $obs
+          if ($setup.ExitCode -ne 0 -or -not (Select-String -Quiet 'OBS is running' setup.log)) { Get-Content setup.log; exit 1 }
       - name: Test in real OBS (Direct3D 11, sound)
         shell: bash
         run: |

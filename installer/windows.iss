@@ -53,13 +53,16 @@ Source: "{#Files}\sound-desk\*"; DestDir: "{#Target}\sound-desk"; Components: so
 [Code]
 function ObsIsRunning: Boolean;
 var
-  Processes: Variant;
+  Locator, Service, Processes: Variant;
 begin
   try
-    Processes := CreateOleObject('WbemScripting.SWbemLocator').ConnectServer('.', 'root\cimv2').ExecQuery('SELECT Name FROM Win32_Process WHERE Name = "obs64.exe"');
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\cimv2');
+    Processes := Service.ExecQuery('SELECT Name FROM Win32_Process WHERE Name = "obs64.exe"');
     Result := Processes.Count > 0;
   except
     // Not knowing must not block the setup.
+    Log('Cannot tell whether OBS is running: ' + GetExceptionMessage);
     Result := False;
   end;
 end;
@@ -76,7 +79,12 @@ function NextButtonClick(Page: Integer): Boolean;
 begin
   Result := True;
   if WizardSilent then
+  begin
+    // Nobody is there to answer. CI looks for this line.
+    if (Page = wpReady) and ObsIsRunning then
+      Log('OBS is running');
     Exit;
+  end;
   if (Page = wpSelectComponents) and (WizardSelectedComponents(False) = '') then
   begin
     MsgBox(CustomMessage('PickOne'), mbError, MB_OK);
