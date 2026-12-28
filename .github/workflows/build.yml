@@ -2,6 +2,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -68,20 +69,41 @@ jobs:
           cargo build --release --locked -p fast-blur -p sound-desk -p render-test
           bun scripts/package.ts windows fast-blur target/release/fast_blur.dll
           bun scripts/package.ts windows sound-desk target/release/sound_desk.dll
+          bun scripts/installer.ts windows
       - uses: actions/upload-artifact@v4
         with:
           name: obs-plugins-windows
           path: dist/windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-plugins-windows-setup
+          path: dist/obs-plugins-windows-setup.exe
+      - name: Install with the wizard
+        shell: pwsh
+        run: |
+          # Something named like OBS runs meanwhile, to try whether the wizard notices
+          Copy-Item "$env:SystemRoot/System32/PING.EXE" "$env:RUNNER_TEMP/obs64.exe"
+          $obs = Start-Process "$env:RUNNER_TEMP/obs64.exe" '-n 300 127.0.0.1' -PassThru
+          $setup = Start-Process dist/obs-plugins-windows-setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=setup.log' -Wait -PassThru
+          Stop-Process $obs
+          if ($setup.ExitCode -ne 0 -or -not (Select-String -Quiet 'OBS is running' setup.log)) { Get-Content setup.log; exit 1 }
       - name: Test in real OBS (Direct3D 11, sound)
         shell: bash
         run: |
           gh release download "$OBS_VERSION" -R obsproject/obs-studio -p '*Windows-x64.zip' -O obs.zip
           7z x -y -oobs obs.zip > /dev/null
           cp target/release/{render-test,sound-test}.exe obs/bin/64bit/
-          plugins=$(cygpath -m "$PWD/dist/windows")
+          plugins=C:/ProgramData/obs-studio/plugins
           cd obs/bin/64bit
           ./sound-test.exe "$plugins/sound-desk/bin/64bit/sound-desk.dll"
           ./render-test.exe "$plugins/fast-blur/bin/64bit/fast-blur.dll" libobs-d3d11
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          Start-Process "$env:ProgramFiles/OBS Plugins by Adam Josefus/unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+          foreach ($name in 'fast-blur', 'sound-desk') {
+            if (Test-Path "C:/ProgramData/obs-studio/plugins/$name") { throw "$name is still there" }
+          }
 
   macos:
     name: macOS
@@ -104,10 +126,19 @@ jobs:
           bun scripts/package.ts macos fast-blur target/{aarch64,x86_64}-apple-darwin/release/libfast_blur.dylib
           bun scripts/package.ts macos sound-desk target/{aarch64,x86_64}-apple-darwin/release/libsound_desk.dylib
           tar -C dist/macos -czf dist/obs-plugins-macos.tar.gz fast-blur.plugin sound-desk.plugin
+          bun scripts/installer.ts macos
       - uses: actions/upload-artifact@v4
         with:
           name: obs-plugins-macos
           path: dist/obs-plugins-macos.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-plugins-macos-installer
+          path: dist/obs-plugins-macos.pkg
+      - name: Install with the wizard
+        run: |
+          installer -pkg dist/obs-plugins-macos.pkg -target CurrentUserHomeDirectory
+          codesign --verify --strict ~/Library/Application\ Support/obs-studio/plugins/{fast-blur,sound-desk}.plugin
       - name: Test in real OBS (OpenGL, Metal, sound)
         run: |
           gh release download "$OBS_VERSION" -R obsproject/obs-studio -p '*macOS-Apple.dmg' -O obs.dmg
@@ -116,12 +147,40 @@ jobs:
           export OBS_FRAMEWORKS=/tmp/OBS.app/Contents/Frameworks
           cargo build --release --locked -p render-test
           ls "$OBS_FRAMEWORKS" | grep -i libobs
-          plugin="$PWD/dist/macos/fast-blur.plugin/Contents/MacOS/fast-blur"
+          plugins="$HOME/Library/Application Support/obs-studio/plugins"
+          plugin="$plugins/fast-blur.plugin/Contents/MacOS/fast-blur"
           status=0
           echo "== sound"
-          target/release/sound-test "$PWD/dist/macos/sound-desk.plugin/Contents/MacOS/sound-desk" || status=1
+          target/release/sound-test "$plugins/sound-desk.plugin/Contents/MacOS/sound-desk" || status=1
           for api in opengl metal; do
             echo "== $api"
             target/release/render-test "$plugin" "$OBS_FRAMEWORKS/libobs-$api.dylib" || status=1
           done
           exit $status
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check that the tag matches the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish
+        run: |
+          (cd artifacts/obs-plugins-windows && zip -qr ../obs-plugins-windows.zip .)
+          # The file names carry no version, so the links in the README always lead to the latest one.
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "OBS Plugins $GITHUB_REF_NAME" --generate-notes \
+            artifacts/obs-plugins-windows-setup/obs-plugins-windows-setup.exe \
+            artifacts/obs-plugins-macos-installer/obs-plugins-macos.pkg \
+            artifacts/obs-plugins-windows.zip \
+            artifacts/obs-plugins-macos/obs-plugins-macos.tar.gz
