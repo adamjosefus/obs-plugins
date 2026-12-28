@@ -10,7 +10,28 @@ OBS Studio plugins written in Rust, for macOS and Windows.
 Download the build from the latest run in [Actions](../../actions), then restart OBS. GitHub asks you to
 sign in for that and keeps builds for 90 days. OBS 30 or newer.
 
-**macOS** (12+, Apple Silicon and Intel). The build is not notarized, so clear the quarantine flag:
+The wizard finds the right folder and has both plugins selected. It is not signed yet, so the system warns you
+the first time.
+
+**Windows** (10+, x64)
+
+1. Download `obs-plugins-windows-setup`, open the ZIP and run the file inside.
+2. If you see "Windows protected your PC", click **More info**, then **Run anyway**.
+3. Click through the wizard and start OBS.
+
+**macOS** (12+, Apple Silicon and Intel)
+
+1. Download `obs-plugins-macos-installer`, open the ZIP and open the file inside.
+2. If macOS refuses, close the message, open **System Settings → Privacy & Security**, scroll down and click
+   **Open Anyway**.
+3. Click through the wizard and start OBS.
+
+To remove the plugins, use Installed apps on Windows. On macOS delete `fast-blur.plugin` and `sound-desk.plugin`
+from `~/Library/Application Support/obs-studio/plugins`.
+
+### Without the wizard
+
+**macOS**: download `obs-plugins-macos`. The build is not notarized, so clear the quarantine flag:
 
 ```sh
 mkdir -p ~/Library/Application\ Support/obs-studio/plugins
@@ -21,7 +42,7 @@ tar -xzf ~/Downloads/obs-plugins-macos.tar.gz
 xattr -dr com.apple.quarantine fast-blur.plugin sound-desk.plugin
 ```
 
-**Windows** (x64). Extract the folders `fast-blur` and `sound-desk` to `C:\ProgramData\obs-studio\plugins\`, so that you get
+**Windows**: download `obs-plugins-windows`. Extract the folders `fast-blur` and `sound-desk` to `C:\ProgramData\obs-studio\plugins\`, so that you get
 for example `C:\ProgramData\obs-studio\plugins\sound-desk\bin\64bit\sound-desk.dll`.
 
 ## Fast Blur
@@ -81,5 +102,6 @@ cargo build --release
 | `plugins/sound-desk/src` | The OBS filters |
 | `crates/render-test` | Runs both plugins in a real OBS and measures the result |
 | `scripts/package.ts` | Packs the binary for macOS or Windows |
+| `scripts/installer.ts` | Builds the setup wizard for macOS or Windows |
 
 CI runs the blur test on OpenGL, Direct3D 11 and Metal.

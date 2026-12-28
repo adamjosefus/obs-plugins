@@ -68,20 +68,37 @@ jobs:
           cargo build --release --locked -p fast-blur -p sound-desk -p render-test
           bun scripts/package.ts windows fast-blur target/release/fast_blur.dll
           bun scripts/package.ts windows sound-desk target/release/sound_desk.dll
+          bun scripts/installer.ts windows
       - uses: actions/upload-artifact@v4
         with:
           name: obs-plugins-windows
           path: dist/windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-plugins-windows-setup
+          path: dist/obs-plugins-windows-setup.exe
+      - name: Install with the wizard
+        shell: pwsh
+        run: |
+          $setup = Start-Process dist/obs-plugins-windows-setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=setup.log' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { Get-Content setup.log; exit 1 }
       - name: Test in real OBS (Direct3D 11, sound)
         shell: bash
         run: |
           gh release download "$OBS_VERSION" -R obsproject/obs-studio -p '*Windows-x64.zip' -O obs.zip
           7z x -y -oobs obs.zip > /dev/null
           cp target/release/{render-test,sound-test}.exe obs/bin/64bit/
-          plugins=$(cygpath -m "$PWD/dist/windows")
+          plugins=C:/ProgramData/obs-studio/plugins
           cd obs/bin/64bit
           ./sound-test.exe "$plugins/sound-desk/bin/64bit/sound-desk.dll"
           ./render-test.exe "$plugins/fast-blur/bin/64bit/fast-blur.dll" libobs-d3d11
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          Start-Process "$env:ProgramFiles/OBS Plugins by Adam Josefus/unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+          foreach ($name in 'fast-blur', 'sound-desk') {
+            if (Test-Path "C:/ProgramData/obs-studio/plugins/$name") { throw "$name is still there" }
+          }
 
   macos:
     name: macOS
@@ -104,10 +121,19 @@ jobs:
           bun scripts/package.ts macos fast-blur target/{aarch64,x86_64}-apple-darwin/release/libfast_blur.dylib
           bun scripts/package.ts macos sound-desk target/{aarch64,x86_64}-apple-darwin/release/libsound_desk.dylib
           tar -C dist/macos -czf dist/obs-plugins-macos.tar.gz fast-blur.plugin sound-desk.plugin
+          bun scripts/installer.ts macos
       - uses: actions/upload-artifact@v4
         with:
           name: obs-plugins-macos
           path: dist/obs-plugins-macos.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: obs-plugins-macos-installer
+          path: dist/obs-plugins-macos.pkg
+      - name: Install with the wizard
+        run: |
+          installer -pkg dist/obs-plugins-macos.pkg -target CurrentUserHomeDirectory
+          codesign --verify --strict ~/Library/Application\ Support/obs-studio/plugins/{fast-blur,sound-desk}.plugin
       - name: Test in real OBS (OpenGL, Metal, sound)
         run: |
           gh release download "$OBS_VERSION" -R obsproject/obs-studio -p '*macOS-Apple.dmg' -O obs.dmg
@@ -116,10 +142,11 @@ jobs:
           export OBS_FRAMEWORKS=/tmp/OBS.app/Contents/Frameworks
           cargo build --release --locked -p render-test
           ls "$OBS_FRAMEWORKS" | grep -i libobs
-          plugin="$PWD/dist/macos/fast-blur.plugin/Contents/MacOS/fast-blur"
+          plugins="$HOME/Library/Application Support/obs-studio/plugins"
+          plugin="$plugins/fast-blur.plugin/Contents/MacOS/fast-blur"
           status=0
           echo "== sound"
-          target/release/sound-test "$PWD/dist/macos/sound-desk.plugin/Contents/MacOS/sound-desk" || status=1
+          target/release/sound-test "$plugins/sound-desk.plugin/Contents/MacOS/sound-desk" || status=1
           for api in opengl metal; do
             echo "== $api"
             target/release/render-test "$plugin" "$OBS_FRAMEWORKS/libobs-$api.dylib" || status=1
