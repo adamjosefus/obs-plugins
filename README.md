@@ -113,4 +113,5 @@ CI runs the blur test on OpenGL, Direct3D 11 and Metal.
 
 ---
 
-<sub>These plugins are a free hobby project, provided as is and without any warranty. You install and use them at your own risk.</sub>
+<sub>These plugins are a free hobby project, provided as is and without any warranty. You install and use them at your own risk.
+Copyright © 2026 Adam Josefus, licensed under [GPL-2.0-or-later](LICENSE).</sub>
