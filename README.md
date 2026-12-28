@@ -110,3 +110,7 @@ the same number, such as `v0.1.0`. CI tests the build and publishes it. Every ot
 [Actions](../../actions) for 90 days.
 
 CI runs the blur test on OpenGL, Direct3D 11 and Metal.
+
+---
+
+<sub>These plugins are a free hobby project, provided as is and without any warranty. You install and use them at your own risk.</sub>
