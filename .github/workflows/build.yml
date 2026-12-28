@@ -2,6 +2,7 @@ name: Build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -152,3 +153,30 @@ jobs:
             target/release/render-test "$plugin" "$OBS_FRAMEWORKS/libobs-$api.dylib" || status=1
           done
           exit $status
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check that the tag matches the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish
+        run: |
+          (cd artifacts/obs-plugins-windows && zip -qr ../obs-plugins-windows.zip .)
+          # The file names carry no version, so the links in the README always lead to the latest one.
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "OBS Plugins $GITHUB_REF_NAME" --generate-notes \
+            artifacts/obs-plugins-windows-setup/obs-plugins-windows-setup.exe \
+            artifacts/obs-plugins-macos-installer/obs-plugins-macos.pkg \
+            artifacts/obs-plugins-windows.zip \
+            artifacts/obs-plugins-macos/obs-plugins-macos.tar.gz

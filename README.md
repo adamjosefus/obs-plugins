@@ -7,21 +7,23 @@ OBS Studio plugins written in Rust, for macOS and Windows.
 
 ## Install
 
-Download the build from the latest run in [Actions](../../actions), then restart OBS. GitHub asks you to
-sign in for that and keeps builds for 90 days. OBS 30 or newer.
+- [**Download for Windows**](https://github.com/adamjosefus/obs-plugins/releases/latest/download/obs-plugins-windows-setup.exe) (10+, x64)
+- [**Download for macOS**](https://github.com/adamjosefus/obs-plugins/releases/latest/download/obs-plugins-macos.pkg) (12+, Apple Silicon and Intel)
+
+You need OBS 30 or newer.
 
 The wizard finds the right folder and has both plugins selected. It is not signed yet, so the system warns you
 the first time.
 
-**Windows** (10+, x64)
+**Windows**
 
-1. Download `obs-plugins-windows-setup`, open the ZIP and run the file inside.
+1. Run the downloaded file.
 2. If you see "Windows protected your PC", click **More info**, then **Run anyway**.
 3. Click through the wizard and start OBS.
 
-**macOS** (12+, Apple Silicon and Intel)
+**macOS**
 
-1. Download `obs-plugins-macos-installer`, open the ZIP and open the file inside.
+1. Open the downloaded file.
 2. If macOS refuses, close the message, open **System Settings → Privacy & Security**, scroll down and click
    **Open Anyway**.
 3. Click through the wizard and start OBS.
@@ -31,18 +33,17 @@ from `~/Library/Application Support/obs-studio/plugins`.
 
 ### Without the wizard
 
-**macOS**: download `obs-plugins-macos`. The build is not notarized, so clear the quarantine flag:
+**macOS**: download [obs-plugins-macos.tar.gz](https://github.com/adamjosefus/obs-plugins/releases/latest/download/obs-plugins-macos.tar.gz). The build is not notarized, so clear the quarantine flag:
 
 ```sh
 mkdir -p ~/Library/Application\ Support/obs-studio/plugins
 cd ~/Library/Application\ Support/obs-studio/plugins
-# Safari may have unzipped the download already
-[ -f ~/Downloads/obs-plugins-macos.zip ] && unzip -o ~/Downloads/obs-plugins-macos.zip -d ~/Downloads
-tar -xzf ~/Downloads/obs-plugins-macos.tar.gz
+# Safari may have unpacked it to .tar already
+tar -xf ~/Downloads/obs-plugins-macos.tar*
 xattr -dr com.apple.quarantine fast-blur.plugin sound-desk.plugin
 ```
 
-**Windows**: download `obs-plugins-windows`. Extract the folders `fast-blur` and `sound-desk` to `C:\ProgramData\obs-studio\plugins\`, so that you get
+**Windows**: download [obs-plugins-windows.zip](https://github.com/adamjosefus/obs-plugins/releases/latest/download/obs-plugins-windows.zip). Extract the folders `fast-blur` and `sound-desk` to `C:\ProgramData\obs-studio\plugins\`, so that you get
 for example `C:\ProgramData\obs-studio\plugins\sound-desk\bin\64bit\sound-desk.dll`.
 
 ## Fast Blur
@@ -103,5 +104,9 @@ cargo build --release
 | `crates/render-test` | Runs both plugins in a real OBS and measures the result |
 | `scripts/package.ts` | Packs the binary for macOS or Windows |
 | `scripts/installer.ts` | Builds the setup wizard for macOS or Windows |
+
+To release, set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, merge, and push a tag with
+the same number, such as `v0.1.0`. CI tests the build and publishes it. Every other build is in
+[Actions](../../actions) for 90 days.
 
 CI runs the blur test on OpenGL, Direct3D 11 and Metal.
